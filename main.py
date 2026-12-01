@@ -150,7 +150,9 @@ def set_desktop_fullscreen(enabled):
 
 
 def setup_web_fullscreen_ui():
-    # Make the web canvas fill the phone landscape viewport without letterboxing.
+    # The browser fullscreen control stays tucked away until the player moves
+    # to the top edge or swipes down from it. The actual toggle runs from a
+    # trusted click so browsers accept requestFullscreen().
     if not WEB_BUILD:
         return
     js = r'''    (function() {
@@ -187,8 +189,6 @@ def setup_web_fullscreen_ui():
         function sizeCanvas() {
           if (!canvas) canvas = document.querySelector('canvas');
           if (!canvas) return;
-          /* Fill the real viewport. The landscape prompt prevents a phone from
-             squeezing the 12:7 pitch into a tall portrait screen. */
           canvas.style.position = 'fixed';
           canvas.style.left = '0';
           canvas.style.top = '0';
@@ -214,29 +214,33 @@ def setup_web_fullscreen_ui():
           button.id = 'hyper-soccer-fullscreen';
           button.type = 'button';
           button.textContent = '⛶';
-          button.setAttribute('aria-label', 'Toggle fullscreen');
-          button.title = 'Toggle fullscreen';
-          button.style.position = 'fixed';
-          button.style.top = 'max(9px, env(safe-area-inset-top))';
-          button.style.right = 'max(9px, env(safe-area-inset-right))';
-          button.style.zIndex = '2147483647';
-          button.style.width = '38px';
-          button.style.height = '38px';
-          button.style.padding = '0';
-          button.style.display = 'grid';
-          button.style.alignItems = 'center';
-          button.style.justifyContent = 'center';
-          button.style.border = '1px solid rgba(103,220,255,.85)';
-          button.style.borderRadius = '50%';
-          button.style.background = 'rgba(5,15,30,.78)';
-          button.style.color = '#dff8ff';
-          button.style.font = '700 19px/1 system-ui, sans-serif';
-          button.style.boxShadow = '0 3px 12px rgba(0,0,0,.32)';
-          button.style.backdropFilter = 'blur(8px)';
-          button.style.webkitBackdropFilter = 'blur(8px)';
-          button.style.cursor = 'pointer';
-          button.style.touchAction = 'manipulation';
-          button.style.userSelect = 'none';
+          button.setAttribute('aria-label', 'Enter fullscreen');
+          button.title = 'Enter fullscreen';
+          button.style.cssText = [
+            'position:fixed',
+            'top:max(10px, env(safe-area-inset-top))',
+            'right:max(10px, env(safe-area-inset-right))',
+            'z-index:2147483647',
+            'width:44px',
+            'height:44px',
+            'padding:0',
+            'display:none',
+            'place-items:center',
+            'border:1px solid rgba(130,225,255,.9)',
+            'border-radius:14px',
+            'background:linear-gradient(145deg, rgba(18,55,78,.96), rgba(5,16,31,.96))',
+            'color:#e8fbff',
+            'font:800 22px/1 system-ui,sans-serif',
+            'box-shadow:0 0 0 1px rgba(80,190,235,.16), 0 8px 24px rgba(0,0,0,.48), 0 0 22px rgba(60,190,255,.28)',
+            'backdrop-filter:blur(10px)',
+            '-webkit-backdrop-filter:blur(10px)',
+            'cursor:pointer',
+            'touch-action:manipulation',
+            'user-select:none',
+            'opacity:0',
+            'transform:translateY(-8px) scale(.94)',
+            'transition:opacity .16s ease, transform .16s ease'
+          ].join(';');
           document.body.appendChild(button);
         }
 
@@ -304,6 +308,28 @@ def setup_web_fullscreen_ui():
           return !!(document.fullscreenElement || document.webkitFullscreenElement);
         }
 
+        var hideTimer = null;
+        function hideFullscreenButton() {
+          if (!button) return;
+          button.style.opacity = '0';
+          button.style.transform = 'translateY(-8px) scale(.94)';
+          button.style.pointerEvents = 'none';
+          window.setTimeout(function() {
+            if (button && button.style.opacity === '0') button.style.display = 'none';
+          }, 180);
+        }
+        function revealFullscreenButton(keepOpen) {
+          if (!button || !window._hs_match_ui_active) return;
+          if (hideTimer) window.clearTimeout(hideTimer);
+          button.style.display = 'grid';
+          button.style.pointerEvents = 'auto';
+          window.requestAnimationFrame(function() {
+            button.style.opacity = '1';
+            button.style.transform = 'translateY(0) scale(1)';
+          });
+          if (!keepOpen) hideTimer = window.setTimeout(hideFullscreenButton, 2600);
+        }
+
         async function enterOrExitFullscreen() {
           try {
             if (isFullscreen()) {
@@ -314,53 +340,69 @@ def setup_web_fullscreen_ui():
               var target = document.documentElement;
               if (target.requestFullscreen) await target.requestFullscreen({navigationUI: 'hide'});
               else if (target.webkitRequestFullscreen) target.webkitRequestFullscreen();
-              /* Android Chrome supports locking orientation after fullscreen begins. */
               if (phone && screen.orientation && screen.orientation.lock) {
                 try { await screen.orientation.lock('landscape'); } catch (orientationError) {}
               }
             }
           } catch (err) {
-            /* Some mobile browsers only support manual device rotation. */
+            /* A browser may restrict fullscreen; the game remains playable. */
           }
-          updateViewport();
           updateButton();
+          revealFullscreenButton(false);
         }
 
-        /* Fullscreen is now controlled by the in-game button between Back and Settings.
-           Keep the old DOM element hidden so it cannot cover gameplay on phones. */
-        if (button) button.style.display = 'none';
         window._hs_toggle_fullscreen = enterOrExitFullscreen;
         window._hs_match_ui_active = false;
+        window._hs_set_match_ui_active = function(active) {
+          window._hs_match_ui_active = !!active;
+          if (!window._hs_match_ui_active) {
+            if (hideTimer) window.clearTimeout(hideTimer);
+            hideFullscreenButton();
+          }
+        };
+        if (button) {
+          button.addEventListener('click', function(evt) {
+            evt.preventDefault();
+            evt.stopPropagation();
+            enterOrExitFullscreen();
+          });
+        }
 
-        /* The browser requires fullscreen to be requested directly in a user gesture.
-           This canvas listener handles the visible in-game hit area before Pygame polls it. */
-        function isInGameFullscreenZone(evt) {
-          if (!canvas) return false;
-          var rect = canvas.getBoundingClientRect();
-          if (!rect.width || !rect.height) return false;
-          var nx = (evt.clientX - rect.left) / rect.width;
-          var ny = (evt.clientY - rect.top) / rect.height;
-          return Math.abs(nx - 0.5) <= 0.045 && ny >= 0.012 && ny <= 0.105;
-        }
-        if (canvas && !canvas._hsFullscreenPointerBound) {
-          canvas._hsFullscreenPointerBound = true;
-          canvas.addEventListener('pointerdown', function(evt) {
-            if (window._hs_match_ui_active && isInGameFullscreenZone(evt)) {
-              enterOrExitFullscreen();
-            }
-          }, {passive: true});
-        }
+        /* Desktop: move the pointer to the top edge. Touch: swipe down from
+           the top edge or tap near it. The button itself stays top-right. */
+        var touchStartY = null;
+        window.addEventListener('pointermove', function(evt) {
+          if (!evt.pointerType || evt.pointerType === 'mouse') {
+            if (evt.clientY <= 64) revealFullscreenButton(false);
+          }
+        }, {passive:true});
+        window.addEventListener('pointerdown', function(evt) {
+          if (window._hs_match_ui_active && evt.clientY <= 52) {
+            revealFullscreenButton(false);
+          }
+        }, {passive:true});
+        window.addEventListener('touchstart', function(evt) {
+          if (!evt.touches || !evt.touches.length) return;
+          touchStartY = evt.touches[0].clientY;
+          if (window._hs_match_ui_active && touchStartY <= 42) revealFullscreenButton(true);
+        }, {passive:true});
+        window.addEventListener('touchmove', function(evt) {
+          if (!window._hs_match_ui_active || touchStartY === null || !evt.touches || !evt.touches.length) return;
+          var nowY = evt.touches[0].clientY;
+          if (touchStartY <= 48 && nowY - touchStartY >= 16) revealFullscreenButton(false);
+        }, {passive:true});
+        window.addEventListener('touchend', function() { touchStartY = null; }, {passive:true});
 
         if (rotateOverlay) {
           var rotateButton = rotateOverlay.querySelector('button');
-          if (rotateButton) rotateButton.onclick = enterOrExitFullscreen;
+          if (rotateButton) rotateButton.addEventListener('click', enterOrExitFullscreen);
         }
 
         function updateViewport() {
           sizeCanvas();
           var portrait = window.innerHeight > window.innerWidth;
           if (rotateOverlay) rotateOverlay.style.display = portrait ? 'flex' : 'none';
-          if (button) button.style.display = 'none';
+          if (!window._hs_match_ui_active) hideFullscreenButton();
         }
 
         function updateButton() {
@@ -372,11 +414,9 @@ def setup_web_fullscreen_ui():
           updateViewport();
         }
 
-        window.addEventListener('resize', updateViewport, {passive: true});
-        window.addEventListener('orientationchange', updateViewport, {passive: true});
-        if (window.visualViewport) {
-          window.visualViewport.addEventListener('resize', updateViewport, {passive: true});
-        }
+        window.addEventListener('resize', updateViewport, {passive:true});
+        window.addEventListener('orientationchange', updateViewport, {passive:true});
+        if (window.visualViewport) window.visualViewport.addEventListener('resize', updateViewport, {passive:true});
         if (screen.orientation && screen.orientation.addEventListener) {
           screen.orientation.addEventListener('change', updateViewport);
         }
@@ -390,7 +430,7 @@ def setup_web_fullscreen_ui():
         });
         updateViewport();
         updateButton();
-      } catch (err) { /* Keep the game playable if a browser blocks page styling. */ }
+      } catch (err) { /* Keep the game playable if browser page styling is blocked. */ }
     })();
     '''
     try:
@@ -5227,16 +5267,20 @@ def draw_ball(surf, x, y, r, rot, ground_y=None):
 
 
 def field_depth_scale(y):
-    """Scale objects by their distance from the near edge of the pitch."""
+    """Scale actors by distance to create a stronger, readable 3D pitch."""
     depth = clamp((float(y) - FIELD_TOP) / max(1.0, FIELD_RECT.height), 0.0, 1.0)
-    return 0.74 + 0.26 * depth
+    return 0.68 + 0.32 * depth
 
 
 def project_field_point(x, y):
-    """Project the flat physics coordinates onto a shallow 3D perspective pitch."""
+    """Project flat physics coordinates onto a smoothly tapered 3D football pitch."""
+    depth = clamp((float(y) - FIELD_TOP) / max(1.0, FIELD_RECT.height), 0.0, 1.0)
     depth_scale = field_depth_scale(y)
     px = FIELD_RECT.centerx + (float(x) - FIELD_RECT.centerx) * depth_scale
-    return int(round(px)), int(round(float(y)))
+    # Compress the far half and let the near half open up, like a broadcast camera.
+    projected_depth = 0.78 * depth + 0.22 * depth * depth
+    py = FIELD_TOP + projected_depth * FIELD_RECT.height
+    return int(round(px)), int(round(py))
 
 
 def draw_projected_line(surface, color, a, b, width=1):
@@ -6807,9 +6851,9 @@ class Game:
         self.game_settings_open = False
         self.name_editing = False
         self.name_edit_value = ""
-        self.game_settings_button = pygame.Rect(W - 64, 14, 46, 46)
-        # Fullscreen control sits in the clear top-center gap between Back and Settings.
-        self.game_fullscreen_button = pygame.Rect(W // 2 - 23, 14, 46, 46)
+        # Settings sits just left of the tucked-away top-right fullscreen control.
+        self.game_settings_button = pygame.Rect(W - 150, 14, 46, 46)
+        self.game_fullscreen_button = pygame.Rect(W - 64, 14, 46, 46)
         self.game_settings_panel = pygame.Rect(W // 2 - 230, H // 2 - 150, 460, 300)
         self.game_settings_right_rect = pygame.Rect(W // 2 - 180, H // 2 - 62, 360, 58)
         self.game_settings_name_rect = pygame.Rect(W // 2 - 180, H // 2 + 12, 360, 58)
@@ -6898,10 +6942,16 @@ class Game:
         self.ev_log = []
         self.ev_id = 0
         self.goal_history = []
-        self.highlight_video_rect = pygame.Rect(W // 2 - 269, H - 62, 170, 42)
-        self.highlight_rematch_rect = pygame.Rect(W // 2 - 85, H - 62, 170, 42)
-        self.highlight_menu_rect = pygame.Rect(W // 2 + 99, H - 62, 170, 42)
-        self.highlight_upgrade_rect = pygame.Rect(W // 2 + 282, H - 62, 170, 42)
+        report_button_w, report_button_h, report_button_gap = 180, 46, 16
+        report_button_left = (W - (report_button_w * 4 + report_button_gap * 3)) // 2
+        report_button_y = H - 62
+        self.highlight_video_rect = pygame.Rect(report_button_left, report_button_y, report_button_w, report_button_h)
+        self.highlight_rematch_rect = pygame.Rect(report_button_left + report_button_w + report_button_gap,
+                                                  report_button_y, report_button_w, report_button_h)
+        self.highlight_menu_rect = pygame.Rect(report_button_left + 2 * (report_button_w + report_button_gap),
+                                               report_button_y, report_button_w, report_button_h)
+        self.highlight_upgrade_rect = pygame.Rect(report_button_left + 3 * (report_button_w + report_button_gap),
+                                                  report_button_y, report_button_w, report_button_h)
 
         # In-game highlight-video recorder. Frames are sampled during live play;
         # each goal stores the few seconds leading up to the shot as a replay clip.
@@ -8310,17 +8360,19 @@ class Game:
             pygame.draw.line(screen, GOLD, p1, p2, 3)
 
     def draw_game_fullscreen_button(self):
-        """Fullscreen toggle placed in the top gap between Back and Match Settings."""
-        if self.state not in ("countdown", "play", "goal", "paused"):
+        """Reveal the desktop fullscreen control only when the pointer reaches the top edge."""
+        if WEB_BUILD or self.state not in ("countdown", "play", "goal", "paused"):
             return
         r = self.game_fullscreen_button
-        hover = r.collidepoint(pygame.mouse.get_pos())
-        edge = GOLD if hover else (125, 215, 239)
+        mx, my = pygame.mouse.get_pos()
+        hover = r.collidepoint((mx, my))
+        if my > 66 and not hover:
+            return
+        edge = GOLD if hover else (145, 225, 246)
         pygame.draw.circle(screen, (5, 16, 27), r.center, 24)
-        pygame.draw.circle(screen, (67, 110, 137), r.center, 22, 2)
-        pygame.draw.circle(screen, (20, 39, 55) if not hover else (31, 62, 81),
+        pygame.draw.circle(screen, (75, 145, 174), r.center, 22, 2)
+        pygame.draw.circle(screen, (18, 43, 60) if not hover else (31, 67, 87),
                            r.center, 18)
-        # Four crisp corner strokes form a familiar fullscreen/expand symbol.
         cx, cy = r.center
         reach, inner = 10, 3
         for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
@@ -8712,8 +8764,7 @@ class Game:
 
     def events_game(self, event):
 
-        # The center-top fullscreen button is independent of the settings panel and
-        # is checked before movement/action controls so it never triggers gameplay.
+        # The top-right fullscreen button is independent of gameplay controls.
         if self.state in ("countdown", "play", "goal", "paused"):
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if self.game_fullscreen_button.collidepoint(event.pos):
@@ -10997,7 +11048,7 @@ class Game:
         pygame.draw.polygon(surf, palette["pitch"], pitch_poly)
 
         # Alternating turf bands taper with the pitch to reinforce perspective.
-        stripe_count = 10
+        stripe_count = 12
         for i in range(stripe_count):
             ya = FIELD_TOP + FIELD_RECT.height * i / stripe_count
             yb = FIELD_TOP + FIELD_RECT.height * (i + 1) / stripe_count
@@ -11010,16 +11061,37 @@ class Game:
 
         # Fine grass streaks add a little surface texture without heavy per-frame cost.
         rng = random.Random(19)
-        for _ in range(1250):
+        for _ in range(680):
             wx = rng.randint(FIELD_LEFT, FIELD_RIGHT)
             wy = rng.randint(FIELD_TOP, FIELD_BOTTOM)
             px, py = project_field_point(wx, wy)
             sc = field_depth_scale(wy)
             tint = rng.choice(((75, 165, 82), (24, 90, 48), (108, 180, 88)))
-            pygame.draw.line(surf, tint, (px, py), (px + max(1, int(3 * sc)), py), 1)
+            pygame.draw.aaline(surf, tint, (px, py),
+                               (px + max(2, int(7 * sc)), py + 1))
+
+        # Soft painted turf sheen: broad translucent bands keep the grass
+        # lively and illustrated instead of making it look like a pixel grid.
+        sheen = pygame.Surface((W, H), pygame.SRCALPHA)
+        for band in range(18):
+            y = FIELD_TOP + int((band + 0.5) * FIELD_RECT.height / 18)
+            alpha = 7 if band % 2 == 0 else 3
+            a = project_field_point(FIELD_LEFT, y)
+            b = project_field_point(FIELD_RIGHT, y)
+            pygame.draw.aaline(sheen, (195, 255, 205, alpha), a, b)
+        # A gentle centre glow blends into the selected stadium's turf palette.
+        glow_x = FIELD_RECT.centerx
+        glow_top = project_field_point(glow_x, FIELD_TOP + 70)
+        glow_bottom = project_field_point(glow_x, FIELD_BOTTOM - 50)
+        pygame.draw.polygon(sheen, (130, 255, 175, 9), [
+            project_field_point(glow_x - 155, FIELD_TOP + 105),
+            project_field_point(glow_x + 155, FIELD_TOP + 105),
+            project_field_point(glow_x + 270, FIELD_BOTTOM - 35),
+            project_field_point(glow_x - 270, FIELD_BOTTOM - 35)])
+        surf.blit(sheen, (0, 0))
 
         # Main boundary with a bright near-edge highlight.
-        pygame.draw.polygon(surf, (8, 38, 30), pitch_poly, 10)
+        pygame.draw.polygon(surf, (8, 38, 30), pitch_poly, 12)
         pygame.draw.polygon(surf, (220, 245, 224), pitch_poly, 3)
         pygame.draw.line(surf, (255, 255, 255), bl, br, 5)
         pygame.draw.line(surf, (105, 245, 160), (bl[0], bl[1] + 3), (br[0], br[1] + 3), 2)
@@ -11179,6 +11251,38 @@ class Game:
         surf.blit(self.vignette, (0, 0))
         return surf
 
+    def draw_stadium_lighting(self, target):
+        """Add slow animated floodlight beams and a soft travelling pitch sheen."""
+        t = self.ui_t
+        pulse = 0.5 + 0.5 * math.sin(t * 0.035)
+        # Cool beams sweep down from the upper stadium corners.
+        for side in (0, 1):
+            sign = 1 if side == 0 else -1
+            anchor_x = 58 if side == 0 else W - 58
+            drift = math.sin(t * 0.018 + side * 1.7) * 38
+            top = (anchor_x, 24)
+            mid = (int(anchor_x + sign * 90 + drift), FIELD_TOP + 28)
+            far = (int(anchor_x + sign * 250 + drift), FIELD_BOTTOM - 18)
+            alpha = int(7 + pulse * 5)
+            pygame.draw.polygon(target, (110, 208, 255, alpha),
+                                [top, (anchor_x + sign * 12, 24), far, mid])
+        # A narrow lime-white reflection glides across the grass every few seconds.
+        sweep = 0.5 + 0.5 * math.sin(t * 0.012)
+        sweep_x = FIELD_LEFT + 90 + sweep * (FIELD_RECT.width - 180)
+        beam = [project_field_point(sweep_x - 28, FIELD_TOP + 24),
+                project_field_point(sweep_x + 28, FIELD_TOP + 24),
+                project_field_point(sweep_x + 110, FIELD_BOTTOM - 10),
+                project_field_point(sweep_x - 110, FIELD_BOTTOM - 10)]
+        pygame.draw.polygon(target, (175, 255, 210, int(5 + pulse * 5)), beam)
+        # Soft light pools along the sidelines make the pitch feel like a lit arena.
+        for side in (0, 1):
+            x = FIELD_LEFT + 14 if side == 0 else FIELD_RIGHT - 14
+            y = FIELD_TOP + 70 + int((0.5 + 0.5 * math.sin(t * 0.02 + side)) * 280)
+            sx, sy = project_field_point(x, y)
+            radius = int(22 + pulse * 7)
+            pygame.draw.ellipse(target, (115, 220, 255, 12),
+                                (sx - radius, sy - radius // 2, radius * 2, radius))
+
     def draw_hud(self):
         online = self.mode in ("host", "client")
         draw_text(screen, self.tiny_font, self.stadium_names[self.stadium_index],
@@ -11234,7 +11338,7 @@ class Game:
                       shadow=False)
 
         snd = "NO AUDIO" if not self.sound.ok else ("ON" if self.sound.on else "OFF")
-        draw_text(screen, self.tiny_font, "N  SOUND " + snd, (200, 205, 205), (W - 18, 13),
+        draw_text(screen, self.tiny_font, "N  SOUND " + snd, (200, 205, 205), (W - 18, 76),
                   anchor="topright", shadow=False)
 
     def draw_big_center(self, text, color, scale=1.0, y=H // 2 - 30, font=None):
@@ -11289,141 +11393,238 @@ class Game:
         return (0 if vals[0] > vals[1] else 1), vals
 
     def draw_match_highlights(self):
-        """A dedicated full-time report with awards, stats, and a goal timeline."""
+        """Cinematic, spacious full-time report with clear score, awards and stats."""
         self.draw_menu_bg()
         t = self.ui_t
+        pulse = 0.5 + 0.5 * math.sin(t * 0.045)
 
-        draw_text(screen, self.tiny_font, "HYPER SOCCER  /  POST-MATCH REPORT",
-                  (145, 175, 185), (W // 2, 22), shadow=False)
-        draw_text(screen, self.big_font, "MATCH HIGHLIGHTS", WHITE, (W // 2, 56))
+        # Subtle stadium beams sit behind the interface without competing with text.
+        backdrop_glow = pygame.Surface((W, H), pygame.SRCALPHA)
+        beam_x = int(W * (0.28 + 0.44 * (0.5 + 0.5 * math.sin(t * 0.012))))
+        pygame.draw.polygon(backdrop_glow, (52, 156, 210, 12),
+                            [(beam_x - 30, 0), (beam_x + 30, 0),
+                             (beam_x + 220, H), (beam_x - 220, H)])
+        pygame.draw.circle(backdrop_glow, (80, 190, 255, 12), (W // 2, 110),
+                           int(140 + pulse * 18))
+        screen.blit(backdrop_glow, (0, 0))
 
-        score_panel = pygame.Rect(58, 86, W - 116, 108)
-        pygame.draw.rect(screen, (19, 29, 39), score_panel, border_radius=18)
-        pygame.draw.rect(screen, (56, 72, 82), score_panel, 2, border_radius=18)
-        left_col = self.p1.color
-        right_col = self.p2.color
-        draw_text(screen, self.font, self.side_name(1), left_col,
-                  (score_panel.left + 170, score_panel.centery - 10))
-        draw_text(screen, self.font, self.side_name(2), right_col,
-                  (score_panel.right - 170, score_panel.centery - 10))
-        draw_text(screen, self.big_font, f"{self.blue_score}  -  {self.red_score}",
-                  GOLD if self.blue_score == self.red_score else WHITE,
-                  (score_panel.centerx, score_panel.centery - 7))
+        draw_text(screen, self.tiny_font, "HYPER SOCCER  /  FINAL WHISTLE",
+                  (145, 184, 198), (88, 24), anchor="topleft", shadow=False)
+        draw_text(screen, self.big_font, "MATCH REPORT", WHITE,
+                  (88, 44), anchor="topleft")
+        if self.tournament_active or self.tournament_completed:
+            report_subtitle = (f"CUP MATCH {min(3, self.tournament_round - 1)} / 3"
+                               f"  ·  WINS {self.tournament_wins}")
+            if self.tournament_completed:
+                report_subtitle = self.tournament_result[:34]
+        else:
+            report_subtitle = "THE SCORE. THE STANDOUTS. THE MOMENTS."
+        draw_text(screen, self.tiny_font, report_subtitle,
+                  (139, 164, 178), (W - 48, 67), anchor="topright", shadow=False)
+
+        # Main score card.
+        score_panel = pygame.Rect(46, 112, W - 92, 102)
+        pygame.draw.rect(screen, (4, 12, 23), score_panel.move(0, 7), border_radius=22)
+        pygame.draw.rect(screen, (15, 31, 46), score_panel, border_radius=22)
+        pygame.draw.rect(screen, (68, 98, 117), score_panel, 1, border_radius=22)
+        pygame.draw.rect(screen, (*self.p1.color, 210),
+                         (score_panel.left + 1, score_panel.top + 15, 5, score_panel.h - 30),
+                         border_radius=3)
+        pygame.draw.rect(screen, (*self.p2.color, 210),
+                         (score_panel.right - 6, score_panel.top + 15, 5, score_panel.h - 30),
+                         border_radius=3)
+
+        left_name = self.side_name(1)[:14]
+        right_name = self.side_name(2)[:14]
+        draw_text(screen, self.tiny_font, "HOME", (137, 159, 174),
+                  (score_panel.left + 34, score_panel.top + 26), anchor="topleft", shadow=False)
+        draw_text(screen, self.font, left_name, self.p1.color,
+                  (score_panel.left + 34, score_panel.top + 62), anchor="midleft")
+        draw_text(screen, self.tiny_font, "AWAY", (137, 159, 174),
+                  (score_panel.right - 34, score_panel.top + 26), anchor="topright", shadow=False)
+        draw_text(screen, self.font, right_name, self.p2.color,
+                  (score_panel.right - 34, score_panel.top + 62), anchor="midright")
+
+        score_text = f"{self.blue_score}  :  {self.red_score}"
+        score_glow = GOLD if self.blue_score == self.red_score else (225, 242, 250)
+        draw_text(screen, self.big_font, score_text, score_glow,
+                  (score_panel.centerx, score_panel.centery - 3))
         shootout_decided = (not self.penalty_standalone and self.penalty_finished
                             and self.penalty_winner in (0, 1))
         if shootout_decided:
             winner_side = self.penalty_winner + 1
-            result = f"{self.side_name(winner_side)} WIN ON PENALTIES!"
-            result_col = left_col if winner_side == 1 else right_col
+            result = f"{self.side_name(winner_side)} WIN ON PENALTIES"
+            result_col = self.p1.color if winner_side == 1 else self.p2.color
+            result += f"  ·  {self.penalty_scores[0]} - {self.penalty_scores[1]} SHOOTOUT"
         elif self.blue_score > self.red_score:
-            result = f"{self.side_name(1)} TAKE THE WIN!"
-            result_col = left_col
+            result, result_col = f"{left_name} TAKE THE WIN", self.p1.color
         elif self.red_score > self.blue_score:
-            result = f"{self.side_name(2)} TAKE THE WIN!"
-            result_col = right_col
+            result, result_col = f"{right_name} TAKE THE WIN", self.p2.color
         else:
-            result, result_col = "IT'S A DRAW!", GOLD
-        if shootout_decided:
-            result += f"  ({self.penalty_scores[0]} - {self.penalty_scores[1]} pens)"
-        draw_text(screen, self.small_font, result, result_col,
-                  (score_panel.centerx, score_panel.bottom - 15), shadow=False)
+            result, result_col = "IT'S A DRAW", GOLD
+        draw_text(screen, self.tiny_font, result.upper(), result_col,
+                  (score_panel.centerx, score_panel.bottom - 14), shadow=False)
 
+        # Four award cards, aligned to a single grid with plenty of breathing room.
+        draw_text(screen, self.small_font, "SPOTLIGHT AWARDS", WHITE,
+                  (46, 240), anchor="midleft", shadow=False)
+        award_hint = (f"REWARD  ·  {self.last_match_reward[:22]}"
+                      if self.last_match_reward else "WHO MADE THE DIFFERENCE?")
+        draw_text(screen, self.tiny_font, award_hint,
+                  GOLD if self.last_match_reward else (139, 164, 178),
+                  (W - 46, 240), anchor="midright", shadow=False)
         goals = [0, 0]
-        for g in self.goal_history:
-            if int(g.get("side", 1)) in (1, 2):
-                goals[int(g["side"]) - 1] += 1
+        for goal in self.goal_history:
+            side = int(goal.get("side", 1))
+            if side in (1, 2):
+                goals[side - 1] += 1
         awards = [
-            ("MATCH MVP", "mvp", goals, "impact score"),
-            ("SHOT CREATOR", "shots", None, "shots taken"),
-            ("TACKLE ACE", "steals", None, "clean steals"),
-            ("POWER-UP PRO", "pu", None, "power-ups"),
+            ("MATCH MVP", "mvp", goals, "impact score", GOLD),
+            ("SHOT CREATOR", "shots", None, "shots taken", (108, 190, 255)),
+            ("TACKLE ACE", "steals", None, "clean steals", (112, 231, 179)),
+            ("POWER-UP PRO", "pu", None, "power-ups", (205, 145, 255)),
         ]
-        card_y, card_h, card_w, card_gap = 211, 111, 250, 23
-        total_w = card_w * 4 + card_gap * 3
-        start_x = (W - total_w) // 2
-        for i, (label, metric, goalarg, sublabel) in enumerate(awards):
-            x = start_x + i * (card_w + card_gap)
+        margin, gap = 46, 14
+        card_w = (W - margin * 2 - gap * 3) // 4
+        card_y, card_h = 256, 86
+        for i, (label, metric, goalarg, sublabel, accent) in enumerate(awards):
+            x = margin + i * (card_w + gap)
             rect = pygame.Rect(x, card_y, card_w, card_h)
-            pygame.draw.rect(screen, (19, 29, 39), rect, border_radius=14)
-            pygame.draw.rect(screen, (57, 74, 84), rect, 1, border_radius=14)
-            winner, vals = self.award_winner(metric, goalarg)
-            draw_text(screen, self.tiny_font, label, (165, 185, 193),
-                      (rect.centerx, rect.y + 18), shadow=False)
+            hover = rect.collidepoint(pygame.mouse.get_pos())
+            pygame.draw.rect(screen, (4, 12, 22), rect.move(0, 4), border_radius=16)
+            pygame.draw.rect(screen, (18, 34, 48) if not hover else (25, 48, 64),
+                             rect, border_radius=16)
+            pygame.draw.rect(screen, accent if hover else (58, 85, 103),
+                             rect, 2 if hover else 1, border_radius=16)
+            pygame.draw.circle(screen, (*accent, 42), (rect.left + 24, rect.top + 25), 14)
+            pygame.draw.circle(screen, accent, (rect.left + 24, rect.top + 25), 5)
+            draw_text(screen, self.tiny_font, label, (172, 194, 205),
+                      (rect.left + 45, rect.top + 17), anchor="midleft", shadow=False)
+            winner, values = self.award_winner(metric, goalarg)
             if winner is None:
                 name, col, val = "SHARED", GOLD, "TIED"
             else:
-                name = self.side_name(winner + 1)
-                col = left_col if winner == 0 else right_col
-                val = str(int(round(vals[winner])))
-            draw_text(screen, self.menu_font, name, col, (rect.centerx, rect.y + 52))
-            draw_text(screen, self.tiny_font, f"{val}  {sublabel}", WHITE,
-                      (rect.centerx, rect.bottom - 16), shadow=False)
+                name = self.side_name(winner + 1)[:12]
+                col = self.p1.color if winner == 0 else self.p2.color
+                val = str(int(round(values[winner])))
+            draw_text(screen, self.small_font, name, col,
+                      (rect.left + 18, rect.top + 48), anchor="midleft")
+            draw_text(screen, self.tiny_font, f"{val}  ·  {sublabel}", (201, 215, 222),
+                      (rect.left + 18, rect.bottom - 12), anchor="midleft", shadow=False)
 
-        if self.last_match_reward:
-            draw_text(screen, self.tiny_font, self.last_match_reward, GOLD,
-                      (W // 2, 333), shadow=False)
+        # Lower panels: goal story on the left, clear match stats on the right.
+        panel_y, panel_h = 358, 176
+        left_x = 46
+        left_w = int((W - 108) * 0.58)
+        timeline = pygame.Rect(left_x, panel_y, left_w, panel_h)
+        stats_panel = pygame.Rect(timeline.right + 16, panel_y,
+                                  W - timeline.right - 62, panel_h)
+        for panel in (timeline, stats_panel):
+            pygame.draw.rect(screen, (3, 11, 21), panel.move(0, 5), border_radius=17)
+            pygame.draw.rect(screen, (14, 28, 41), panel, border_radius=17)
+            pygame.draw.rect(screen, (52, 76, 92), panel, 1, border_radius=17)
 
-        timeline = pygame.Rect(58, 342, W - 116, 214)
-        pygame.draw.rect(screen, (16, 26, 35), timeline, border_radius=16)
-        pygame.draw.rect(screen, (51, 68, 78), timeline, 1, border_radius=16)
-        draw_text(screen, self.small_font, "GOAL TIMELINE",
-                  GOLD, (timeline.left + 22, timeline.top + 22), anchor="midleft", shadow=False)
+        draw_text(screen, self.small_font, "GOAL TIMELINE", GOLD,
+                  (timeline.left + 18, timeline.top + 22), anchor="midleft", shadow=False)
+        draw_text(screen, self.tiny_font, f"{len(self.goal_history)} GOALS",
+                  (145, 169, 183), (timeline.right - 18, timeline.top + 22),
+                  anchor="midright", shadow=False)
         if not self.goal_history:
-            draw_text(screen, self.small_font,
-                      "No goals this match — the defenders owned the pitch.",
-                      (178, 192, 198), (timeline.centerx, timeline.centery + 8), shadow=False)
+            draw_text(screen, self.small_font, "No goals this match — the defenders held strong.",
+                      (178, 195, 204), (timeline.centerx, timeline.centery + 17), shadow=False)
         else:
             shown = self.goal_history[-6:]
-            if len(self.goal_history) > len(shown):
-                draw_text(screen, self.tiny_font,
-                          f"+{len(self.goal_history) - len(shown)} earlier goals",
-                          (145, 160, 168), (timeline.right - 22, timeline.top + 22),
-                          anchor="midright", shadow=False)
-            for i, g in enumerate(shown):
-                col_idx = i % 2
-                row = i // 2
-                x = timeline.left + 22 + col_idx * 530
-                y = timeline.top + 55 + row * 43
-                side = int(g.get("side", 1))
-                col = left_col if side == 1 else right_col
-                secs = max(0, int(float(g.get("time", 0))))
+            cell_gap = 9
+            cell_w = (timeline.w - 38 - cell_gap) // 2
+            for i, goal in enumerate(shown):
+                col_idx, row = i % 2, i // 2
+                x = timeline.left + 18 + col_idx * (cell_w + cell_gap)
+                y = timeline.top + 48 + row * 37
+                chip = pygame.Rect(x, y, cell_w, 30)
+                side = int(goal.get("side", 1))
+                col = self.p1.color if side == 1 else self.p2.color
+                secs = max(0, int(float(goal.get("time", 0))))
                 stamp = f"{secs // 60:02d}:{secs % 60:02d}"
-                chip = pygame.Rect(x, y - 14, 500, 34)
-                pygame.draw.rect(screen, (27, 39, 48), chip, border_radius=9)
-                pygame.draw.circle(screen, col, (chip.x + 15, chip.centery), 5)
-                draw_text(screen, self.tiny_font, stamp,
-                          (160, 179, 188), (chip.x + 31, chip.centery), anchor="midleft", shadow=False)
-                draw_text(screen, self.small_font, f"{self.side_name(side)}  GOAL",
-                          col, (chip.x + 92, chip.centery), anchor="midleft", shadow=False)
+                pygame.draw.rect(screen, (25, 43, 57), chip, border_radius=9)
+                pygame.draw.circle(screen, col, (chip.left + 12, chip.centery), 4)
+                draw_text(screen, self.tiny_font, stamp, (171, 193, 204),
+                          (chip.left + 24, chip.centery), anchor="midleft", shadow=False)
+                draw_text(screen, self.tiny_font, f"{self.side_name(side)[:12]}  GOAL",
+                          col, (chip.right - 10, chip.centery), anchor="midright", shadow=False)
 
-        # A small stat strip keeps the report useful without crowding the goal story.
+        draw_text(screen, self.small_font, "MATCH STATS", WHITE,
+                  (stats_panel.left + 18, stats_panel.top + 22), anchor="midleft", shadow=False)
         p1_poss, p2_poss = self.stats["poss"]
         poss_total = p1_poss + p2_poss
         p1_pct = int(round(100 * p1_poss / poss_total)) if poss_total else 50
         p2_pct = 100 - p1_pct
-        summary = (f"SHOTS  {int(self.stats['shots'][0])} - {int(self.stats['shots'][1])}"
-                   f"     |     POSSESSION  {p1_pct}% - {p2_pct}%"
-                   f"     |     STEALS  {int(self.stats['steals'][0])} - {int(self.stats['steals'][1])}")
-        draw_text(screen, self.tiny_font, summary, (190, 205, 210), (W // 2, 576), shadow=False)
-        draw_text(screen, self.small_font,
-                  f"CAREER COINS  {self.profile['coins']}   ·   GOALS  {self.profile['total_goals']}   ·   WINS  {self.profile['wins']}",
-                  GOLD, (W // 2, 606), shadow=False)
+        stat_rows = [
+            ("SHOTS", int(self.stats["shots"][0]), int(self.stats["shots"][1])),
+            ("POSSESSION", p1_pct, p2_pct),
+            ("STEALS", int(self.stats["steals"][0]), int(self.stats["steals"][1])),
+        ]
+        for i, (label, a, b) in enumerate(stat_rows):
+            y = stats_panel.top + 58 + i * 36
+            draw_text(screen, self.tiny_font, label, (172, 192, 202),
+                      (stats_panel.left + 18, y), anchor="midleft", shadow=False)
+            bar_w = max(70, stats_panel.w - 190)
+            bar = pygame.Rect(stats_panel.left + 112, y - 5, bar_w, 10)
+            pygame.draw.rect(screen, (45, 58, 70), bar, border_radius=5)
+            total = a + b
+            blue_w = int(bar.w * a / total) if total else bar.w // 2
+            if total:
+                pygame.draw.rect(screen, self.p2.color, bar, border_radius=5)
+                if blue_w > 0:
+                    pygame.draw.rect(screen, self.p1.color,
+                                     (bar.x, bar.y, blue_w, bar.h), border_radius=5)
+            else:
+                pygame.draw.rect(screen, (91, 108, 120), bar, border_radius=5)
+            pygame.draw.circle(screen, (225, 240, 246), (bar.x + blue_w, bar.centery), 4)
+            draw_text(screen, self.tiny_font, f"{a} : {b}", (224, 236, 241),
+                      (stats_panel.right - 16, y), anchor="midright", shadow=False)
+
+        # Career progress is a footer, not another full-width block of text.
+        footer_y = 548
+        footer_items = [
+            (f"COINS  {self.profile['coins']}", GOLD),
+            (f"CAREER GOALS  {self.profile['total_goals']}", (139, 208, 255)),
+            (f"WINS  {self.profile['wins']}", (127, 235, 180)),
+        ]
+        pill_w, pill_h, pill_gap = 205, 34, 14
+        footer_left = (W - (pill_w * 3 + pill_gap * 2)) // 2
+        for i, (label, col) in enumerate(footer_items):
+            pill = pygame.Rect(footer_left + i * (pill_w + pill_gap), footer_y, pill_w, pill_h)
+            pygame.draw.rect(screen, (18, 32, 44), pill, border_radius=12)
+            pygame.draw.rect(screen, (60, 84, 99), pill, 1, border_radius=12)
+            draw_text(screen, self.tiny_font, label, col, pill.center, shadow=False)
 
         # The video button opens actual slow-motion replay clips captured during play.
-        video_label = "WATCH VIDEO [H]" if self.goal_replays else "VIDEO REPLAY [H]"
-        rematch_label = "WAIT FOR HOST" if self.mode == "client" else "REMATCH  [SPACE]"
-        for rect, label in ((self.highlight_video_rect, video_label),
-                            (self.highlight_rematch_rect, rematch_label),
-                            (self.highlight_menu_rect,
-                             "LOBBY  [M]" if self.mode == "host" else
-                             ("LEAVE  [ESC]" if self.mode == "client" else "MAIN MENU  [ESC]")),
-                            (self.highlight_upgrade_rect, "UPGRADES  [U]")) :
+        video_label = "WATCH REPLAY  [H]" if self.goal_replays else "REPLAY  [H]"
+        if self.mode == "client":
+            rematch_label = "WAIT FOR HOST"
+        elif self.tournament_completed:
+            rematch_label = "MENU  [SPACE]"
+        elif self.tournament_active:
+            rematch_label = "NEXT MATCH  [SPACE]"
+        else:
+            rematch_label = "REMATCH  [SPACE]"
+        button_data = (
+            (self.highlight_video_rect, video_label, (83, 177, 225)),
+            (self.highlight_rematch_rect, rematch_label, (103, 211, 161)),
+            (self.highlight_menu_rect,
+             "LOBBY  [M]" if self.mode == "host" else
+             ("LEAVE  [ESC]" if self.mode == "client" else "MAIN MENU  [ESC]"),
+             (151, 169, 185)),
+            (self.highlight_upgrade_rect, "UPGRADES  [U]", GOLD),
+        )
+        for rect, label, accent in button_data:
             hover = rect.collidepoint(pygame.mouse.get_pos())
-            pygame.draw.rect(screen, (34, 47, 57) if hover else (20, 31, 41), rect,
-                             border_radius=12)
-            pygame.draw.rect(screen, GOLD if hover else (70, 91, 100), rect,
-                             2 if hover else 1, border_radius=12)
-            draw_text(screen, self.small_font, label, GOLD if hover else WHITE,
+            pygame.draw.rect(screen, (3, 10, 19), rect.move(0, 4), border_radius=13)
+            pygame.draw.rect(screen, (27, 47, 62) if hover else (16, 30, 43),
+                             rect, border_radius=13)
+            pygame.draw.rect(screen, accent if hover else (66, 91, 108),
+                             rect, 2 if hover else 1, border_radius=13)
+            draw_text(screen, self.small_font, label, accent if hover else WHITE,
                       rect.center, shadow=False)
 
         self.fx_layer.fill((0, 0, 0, 0))
@@ -11825,17 +12026,6 @@ class Game:
             return
         if self.state == "finished":
             self.draw_match_highlights()
-            if self.tournament_active or self.tournament_completed:
-                label = f"CUP MATCH {min(3, self.tournament_round - 1)} / 3   ·   WINS {self.tournament_wins}"
-                draw_text(screen, self.small_font, label, GOLD, (W // 2, 112), shadow=True)
-                if self.tournament_completed:
-                    draw_text(screen, self.big_font, self.tournament_result, GOLD,
-                              (W // 2, 160), shadow=True)
-                    draw_text(screen, self.tiny_font, "PRESS SPACE TO RETURN TO MENU",
-                              WHITE, (W // 2, 205), shadow=False)
-                else:
-                    draw_text(screen, self.tiny_font, "PRESS SPACE FOR THE NEXT CUP MATCH",
-                              WHITE, (W // 2, 160), shadow=False)
             self.draw_back_button()
             self.draw_fade()
             pygame.display.flip()
@@ -11857,8 +12047,9 @@ class Game:
         cv = self.canvas
         cv.blit(self.field_surface, (0, 0))
 
-        # Effects layer: ball trail + particles, drawn under the players.
+        # Effects layer: animated stadium light, ball trail and particles, under the players.
         self.fx_layer.fill((0, 0, 0, 0))
+        self.draw_stadium_lighting(self.fx_layer)
         tr = self.ball.trail
         n = len(tr)
         for i, (tx, ty) in enumerate(tr):
@@ -12015,7 +12206,7 @@ class Game:
                 active = self.state in ("countdown", "play", "goal", "paused")
                 if active != web_fullscreen_ui_active:
                     try:
-                        platform.window.eval("window._hs_match_ui_active = " + ("true" if active else "false") + ";")
+                        platform.window.eval("window._hs_set_match_ui_active && window._hs_set_match_ui_active(" + ("true" if active else "false") + ");")
                     except Exception:
                         pass
                     web_fullscreen_ui_active = active
