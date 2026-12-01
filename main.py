@@ -1,3 +1,5 @@
+"""Hyper Soccer — browser-first Pygame game, packaged with Pygbag for Codespaces."""
+
 import asyncio
 import pygame
 import sys
@@ -13,24 +15,13 @@ from array import array
 WEB_BUILD = sys.platform == "emscripten"
 RELAY_URL = "wss://hyper-soccer-relay-1.onrender.com"
 
-if WEB_BUILD:import asyncio
-import pygame
-import sys
-import math
-import random
-import json
-import os
-import time
-from array import array
-
-WEB_BUILD = sys.platform == "emscripten"
-RELAY_URL = "wss://hyper-soccer-relay-1.onrender.com"
-
+# Pygbag exposes browser APIs through its Emscripten `platform` module.
+# Desktop-only networking imports are kept out of the WebAssembly build.
 if WEB_BUILD:
-  import platform
+    import platform
 else:
-  import socket
-  import threading
+    import socket
+    import threading
 
 
 if int(pygame.version.ver.split(".")[0]) < 2:
@@ -126,7 +117,7 @@ else:
       except Exception:
         screen = pygame.display.set_mode((W, H))
 
-pygame.display.set_caption("Hyper Soccer 1v1")
+pygame.display.set_caption("Hyper Soccer")
 clock = pygame.time.Clock()
 
 
@@ -175,6 +166,7 @@ def setup_web_fullscreen_ui():
         [root, body].forEach(function(el) {
           el.style.width = '100%';
           el.style.height = '100%';
+          el.style.minHeight = '100vh';
           el.style.minHeight = '100dvh';
           el.style.margin = '0';
           el.style.padding = '0';
@@ -195,6 +187,7 @@ def setup_web_fullscreen_ui():
           canvas.style.right = '0';
           canvas.style.bottom = '0';
           canvas.style.width = '100vw';
+          canvas.style.height = '100vh';
           canvas.style.height = '100dvh';
           canvas.style.maxWidth = 'none';
           canvas.style.maxHeight = 'none';
@@ -215,6 +208,7 @@ def setup_web_fullscreen_ui():
           button.type = 'button';
           button.textContent = '⛶';
           button.setAttribute('aria-label', 'Enter fullscreen');
+          button.setAttribute('aria-keyshortcuts', 'F11');
           button.title = 'Enter fullscreen';
           button.style.cssText = [
             'position:fixed',
@@ -7072,7 +7066,7 @@ class Game:
         player.shape = self.shape_options[index % len(self.shape_options)]
 
     def load_profile(self):
-        """Load a tiny local career save; defaults give a new player 60 coins."""
+        """Load career data; use browser localStorage in Codespaces/Pygbag builds."""
         profile = {
             "coins": 60,
             "upgrades": {"shooting": 0, "pace": 0, "defending": 0},
@@ -7084,8 +7078,15 @@ class Game:
         self.profile_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                          "hyper_soccer_profile.json")
         try:
-            with open(self.profile_path, "r", encoding="utf-8") as save:
-                stored = json.load(save)
+            if WEB_BUILD:
+                # Browser storage persists across reloads; a WASM filesystem may not.
+                raw = platform.window.eval(
+                    "window.localStorage.getItem('hyper_soccer_profile_v1') || ''"
+                )
+                stored = json.loads(str(raw)) if raw else {}
+            else:
+                with open(self.profile_path, "r", encoding="utf-8") as save:
+                    stored = json.load(save)
             if not isinstance(stored, dict):
                 raise ValueError("Invalid career save format")
             profile["coins"] = max(0, int(stored.get("coins", profile["coins"])))
@@ -7107,11 +7108,19 @@ class Game:
 
     def save_profile(self):
         try:
-            with open(self.profile_path, "w", encoding="utf-8") as save:
-                json.dump(self.profile, save, indent=2)
-        except OSError:
-            # The game can still be played if the folder is read-only.
-            self.shop_message = "Could not save career data in this folder."
+            if WEB_BUILD:
+                # JSON-encode the payload twice: once for JSON, once as a safe JS string.
+                payload = json.dumps(self.profile, separators=(",", ":"))
+                platform.window.eval(
+                    "window.localStorage.setItem('hyper_soccer_profile_v1', "
+                    + json.dumps(payload) + ");"
+                )
+            else:
+                with open(self.profile_path, "w", encoding="utf-8") as save:
+                    json.dump(self.profile, save, indent=2)
+        except Exception:
+            # The game remains playable if browser storage or the folder is unavailable.
+            self.shop_message = "Career save could not be stored on this device."
             self.shop_message_timer = 120.0
 
     def apply_profile_to_player(self, player):
@@ -7623,6 +7632,11 @@ class Game:
 
     def lookup_public(self):
         if self.public_state == "loading":
+            return
+        if WEB_BUILD:
+            # Browser players connect through the WebSocket relay; they do not need
+            # a public IPv4 address or a background thread.
+            self.public_state = "error"
             return
         self.public_state = "loading"
 
@@ -12236,5 +12250,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
- 
