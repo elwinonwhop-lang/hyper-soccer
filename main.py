@@ -6813,15 +6813,8 @@ class Game:
         # Dedicated in-match back arrow; kept separate from menu navigation.
         self.game_back_rect = pygame.Rect(18, 16, 48, 48)
         self.menu_selection = 0
-        # Six clean category cards replace the old crowded list of every game mode.
-        home_margin, home_gap = 48, 20
-        home_card_w = (W - home_margin * 2 - home_gap * 2) // 3
-        home_card_h = 132
-        self.menu_rects = [
-            pygame.Rect(home_margin + col * (home_card_w + home_gap),
-                        228 + row * (home_card_h + 20), home_card_w, home_card_h)
-            for row in range(2) for col in range(3)
-        ]
+        # Home category navigation is laid out responsively by _home_layout().
+        self.menu_rects = [pygame.Rect(0, 0, 1, 1) for _ in range(6)]
         self.on_rects = [pygame.Rect(W // 2 - 260, 175, 520, 70),
                          pygame.Rect(W // 2 - 260, 275, 520, 84),
                          pygame.Rect(W // 2 - 260, 375, 520, 84)]
@@ -9013,6 +9006,8 @@ class Game:
                   (139, 166, 184), (W // 2, H - 17), shadow=False)
 
     def events_menu(self, event):
+        layout = self._home_layout()
+        self.menu_rects = layout["nav"]
         if event.type == pygame.MOUSEMOTION:
             for i, rect in enumerate(self.menu_rects):
                 if rect.collidepoint(event.pos):
@@ -9021,6 +9016,27 @@ class Game:
             if self.home_fullscreen_button.collidepoint(event.pos):
                 if not WEB_BUILD:
                     set_desktop_fullscreen(not DISPLAY_FULLSCREEN)
+                return
+            if layout["upgrades_button"].collidepoint(event.pos) or getattr(self, "home_upgrade_cta", pygame.Rect(0, 0, 0, 0)).collidepoint(event.pos):
+                self.open_upgrades("menu")
+                return
+            if layout["settings_button"].collidepoint(event.pos):
+                self.open_settings()
+                return
+            if getattr(self, "home_tournament_cta", layout["feature"]).collidepoint(event.pos) or layout["feature"].collidepoint(event.pos):
+                self.menu_choose(1)
+                return
+            if getattr(self, "home_play_cta", layout["play"]).collidepoint(event.pos) or layout["play"].collidepoint(event.pos):
+                self.menu_choose(0)
+                return
+            if layout["team"].collidepoint(event.pos) or getattr(self, "home_club_rect", pygame.Rect(0, 0, 0, 0)).collidepoint(event.pos):
+                self.menu_choose(5)
+                return
+            if layout["career"].collidepoint(event.pos):
+                self.menu_choose(4)
+                return
+            if layout["upgrades"].collidepoint(event.pos):
+                self.open_upgrades("menu")
                 return
             for i, rect in enumerate(self.menu_rects):
                 if rect.collidepoint(event.pos):
@@ -10997,82 +11013,321 @@ class Game:
         pygame.draw.line(screen, chevron_col, (cx - 5, cy - 7), (cx + 2, cy), 2)
         pygame.draw.line(screen, chevron_col, (cx + 2, cy), (cx - 5, cy + 7), 2)
 
+    def _home_layout(self):
+        """Responsive geometry for the redesigned broadcast-style home hub."""
+        margin = 20
+        gap = 14
+        content = pygame.Rect(margin, 88, W - margin * 2, max(260, H - 160))
+        usable = content.w - gap * 2
+        left_w = int(usable * 0.27)
+        center_w = int(usable * 0.39)
+        right_w = usable - left_w - center_w
+        left = pygame.Rect(content.left, content.top, left_w, content.h)
+        center = pygame.Rect(left.right + gap, content.top, center_w, content.h)
+        right = pygame.Rect(center.right + gap, content.top, right_w, content.h)
+
+        header_upgrades = pygame.Rect(W - 278, 13, 122, 48)
+        header_settings = pygame.Rect(W - 146, 13, 126, 48)
+        xp_rect = pygame.Rect(310, 17, 250, 42)
+        coin_rect = pygame.Rect(574, 17, 140, 42)
+
+        feature_h = int(center.h * 0.70)
+        feature = pygame.Rect(center.x, center.y, center.w, feature_h)
+        play = pygame.Rect(center.x, feature.bottom + 10, center.w,
+                           center.bottom - feature.bottom - 10)
+
+        team_h = int(right.h * 0.28)
+        career_h = int(right.h * 0.29)
+        right_gap = 10
+        team = pygame.Rect(right.x, right.y, right.w, team_h)
+        career = pygame.Rect(right.x, team.bottom + right_gap, right.w, career_h)
+        upgrades = pygame.Rect(right.x, career.bottom + right_gap, right.w,
+                               right.bottom - career.bottom - right_gap)
+
+        nav_y = H - 60
+        nav_gap = 6
+        reserved = 82  # leave the bottom-right corner clear for fullscreen
+        nav_w = (W - 24 - reserved - nav_gap * 5) // 6
+        nav_rects = [pygame.Rect(12 + i * (nav_w + nav_gap), nav_y + 6, nav_w, 48)
+                     for i in range(6)]
+        return {
+            "content": content, "left": left, "center": center, "right": right,
+            "upgrades_button": header_upgrades, "settings_button": header_settings,
+            "xp": xp_rect, "coins": coin_rect, "feature": feature, "play": play,
+            "team": team, "career": career, "upgrades": upgrades,
+            "nav": nav_rects,
+        }
+
+    def _draw_home_panel(self, rect, accent=(78, 207, 255), fill=(9, 22, 37)):
+        """Consistent dark-glass panel with a crisp neon game-style edge."""
+        pygame.draw.rect(screen, (1, 5, 12), rect.move(0, 5), border_radius=17)
+        pygame.draw.rect(screen, fill, rect, border_radius=17)
+        pygame.draw.rect(screen, (30, 55, 72), rect.inflate(-4, -4), 1, border_radius=14)
+        pygame.draw.rect(screen, accent, (rect.left + 13, rect.top + 13, 4,
+                                           max(20, rect.h - 26)), border_radius=2)
+        pygame.draw.line(screen, accent, (rect.left + 23, rect.top + 2),
+                         (rect.right - 23, rect.top + 2), 2)
+        pygame.draw.rect(screen, (57, 93, 115), rect, 1, border_radius=17)
+
+    def _draw_home_nav_button(self, rect, label, index, selected=False):
+        accents = ((72, 207, 255), (255, 190, 86), (169, 137, 255),
+                   (94, 229, 179), (255, 126, 151), (120, 186, 255))
+        accent = accents[index % len(accents)]
+        hover = rect.collidepoint(pygame.mouse.get_pos())
+        active = selected or hover
+        pygame.draw.rect(screen, (1, 5, 12), rect.move(0, 3), border_radius=11)
+        pygame.draw.rect(screen, (17, 37, 54) if active else (7, 18, 31),
+                         rect, border_radius=11)
+        pygame.draw.rect(screen, accent if active else (45, 72, 91), rect,
+                         2 if active else 1, border_radius=11)
+        draw_text(screen, self.tiny_font, f"{index + 1:02d}", accent if active else (128, 157, 176),
+                  (rect.left + 20, rect.centery), shadow=False)
+        font = self.small_font if rect.w < 150 else self.menu_font
+        draw_text(screen, font, label, WHITE if active else (191, 208, 221),
+                  (rect.centerx + 8, rect.centery), shadow=False)
+        if active:
+            pygame.draw.line(screen, accent, (rect.left + 12, rect.bottom - 3),
+                             (rect.right - 12, rect.bottom - 3), 2)
+
     def draw_menu(self):
+        """Showcase-style home screen inspired by a modern football game hub."""
         t = self.menu_t
+        layout = self._home_layout()
+        self.menu_rects = layout["nav"]
+        self.home_upgrades_rect = layout["upgrades_button"]
+        self.home_settings_rect = layout["settings_button"]
+        self.home_feature_rect = layout["feature"]
+        self.home_play_rect = layout["play"]
+        self.home_team_rect = layout["team"]
+        self.home_career_rect = layout["career"]
+        self.home_upgrade_card_rect = layout["upgrades"]
+
         self.draw_menu_bg()
 
-        # Animated match showcase remains in the background without competing with navigation.
-        ground = H - 70
-        phase = t * 0.028
-        lx, rx = 185, W - 185
-        bx = W / 2 + math.sin(phase) * (W / 2 - 245)
-        for p, px, face in ((self.menu_p1, lx, 1.0), (self.menu_p2, rx, -1.0)):
-            p.x = px
-            p.y = ground - 15 + math.sin(t * 0.07 + (0 if face > 0 else 1.5)) * 3
-            p.facing_x, p.facing_y = face, 0.0
-            p.kick_timer = 6.0 if abs(math.cos(phase)) < 0.1 and (bx - W / 2) * face < 0 else 0.0
-        self.menu_p1.draw(screen)
-        self.menu_p2.draw(screen)
-
-        # Esports-style masthead.
-        title_plate = pygame.Rect(W // 2 - 360, 24, 720, 124)
-        plate = pygame.Surface((title_plate.w, title_plate.h), pygame.SRCALPHA)
-        pygame.draw.rect(plate, (3, 10, 22, 218), plate.get_rect(), border_radius=25)
-        pygame.draw.rect(plate, (70, 195, 229, 155), plate.get_rect(), 2, border_radius=25)
-        pygame.draw.line(plate, (255, 183, 74, 170), (28, 5), (title_plate.w - 28, 5), 3)
-        screen.blit(plate, title_plate.topleft)
-        draw_text(screen, self.tiny_font, "THE ARCADE FOOTBALL ARENA",
-                  (156, 207, 226), (W // 2, 43), shadow=False)
-        words = [("HYPER", (99, 220, 255)), ("SOCCER", (255, 158, 104))]
-        total_w = sum(self.title_font.size(word)[0] for word, _ in words) + 30
-        cx = W // 2 - total_w // 2
-        for word, col in words:
-            for ch in word:
-                gw = self.title_font.size(ch)[0]
-                yo = math.sin(t * 0.05 + (cx - W // 2) * 0.012) * 3
-                image = self.title_font.render(ch, True, col)
-                glow = self.title_font.render(ch, True, col)
-                glow.set_alpha(58)
-                screen.blit(glow, (cx + 2, 60 + yo + 2))
-                shadow = self.title_font.render(ch, True, (0, 0, 0))
-                shadow.set_alpha(190)
-                screen.blit(shadow, (cx + 3, 60 + yo + 4))
-                screen.blit(image, (cx, 60 + yo))
-                cx += gw
-            cx += 30
-        pygame.draw.line(screen, (80, 204, 239), (W // 2 - 250, 151),
-                         (W // 2 + 250, 151), 2)
-        draw_text(screen, self.small_font, "EVERYTHING YOU NEED. ONE GAME HUB.",
-                  (217, 231, 241), (W // 2, 168), shadow=False)
+        # Top profile bar.
+        header = pygame.Rect(0, 0, W, 74)
+        pygame.draw.rect(screen, (4, 8, 20), header)
+        pygame.draw.line(screen, (46, 91, 119), (0, header.bottom - 1),
+                         (W, header.bottom - 1), 1)
+        pygame.draw.rect(screen, (11, 31, 49), (0, 0, 7, header.h))
+        pygame.draw.circle(screen, (8, 25, 39), (44, 36), 25)
+        pygame.draw.circle(screen, (75, 199, 238), (44, 36), 24, 2)
+        draw_ball(screen, 44, 34, 15, t * 0.06, ground_y=44)
+        draw_text(screen, self.menu_font, "HYPER", (98, 218, 255), (82, 29), anchor="midleft", shadow=True)
+        draw_text(screen, self.menu_font, "SOCCER", (255, 174, 102), (190, 29), anchor="midleft", shadow=True)
+        draw_text(screen, self.tiny_font, "ARCADE FOOTBALL  ·  PLAYER HUB",
+                  (153, 184, 204), (84, 57), anchor="midleft", shadow=False)
 
         level = int(self.profile.get("level", 1))
         xp = int(self.profile.get("xp", 0))
-        strip = pygame.Rect(W // 2 - 190, 184, 380, 22)
-        pygame.draw.rect(screen, (4, 14, 25), strip, border_radius=9)
-        pygame.draw.circle(screen, (95, 235, 165), (strip.left + 14, strip.centery), 4)
-        draw_text(screen, self.tiny_font,
-                  f"LEVEL {level:02d}  ·  {xp % 250:03d} / 250 XP  ·  {self.profile.get('coins', 0)} COINS",
-                  (161, 190, 208), (strip.centerx + 8, strip.centery), shadow=False)
+        xp_rect = layout["xp"]
+        pygame.draw.rect(screen, (5, 17, 30), xp_rect, border_radius=12)
+        pygame.draw.rect(screen, (45, 82, 103), xp_rect, 1, border_radius=12)
+        draw_text(screen, self.tiny_font, f"LV {level:02d}", GOLD,
+                  (xp_rect.left + 30, xp_rect.centery), shadow=False)
+        bar = pygame.Rect(xp_rect.left + 68, xp_rect.centery - 5, 102, 10)
+        pygame.draw.rect(screen, (31, 49, 62), bar, border_radius=5)
+        fill_w = int(bar.w * ((xp % 250) / 250.0))
+        if fill_w > 0:
+            pygame.draw.rect(screen, (80, 218, 255), (bar.x, bar.y, fill_w, bar.h), border_radius=5)
+        draw_text(screen, self.tiny_font, f"{xp % 250}/250 XP",
+                  (199, 217, 229), (xp_rect.right - 40, xp_rect.centery), shadow=False)
 
-        cards = (
-            ("PLAY NOW", "Local matches, squad and penalties"),
-            ("TOURNAMENTS", "Champions League and World Cup"),
-            ("TRAINING ARENA", "Practice shots and set records"),
-            ("ONLINE PARTY", "Create a room or join a friend"),
-            ("CAREER", "Levels, coins, stats and upgrades"),
-            ("GAME HUB", "Kits, stadiums and settings"),
-        )
-        for i, (name, desc) in enumerate(cards):
-            self._hub_card(self.menu_rects[i], name, desc, i,
-                           selected=(i == self.menu_selection))
+        coin_rect = layout["coins"]
+        pygame.draw.rect(screen, (5, 17, 30), coin_rect, border_radius=12)
+        pygame.draw.rect(screen, (104, 85, 42), coin_rect, 1, border_radius=12)
+        pygame.draw.circle(screen, (255, 207, 87), (coin_rect.left + 22, coin_rect.centery), 11)
+        pygame.draw.circle(screen, (130, 86, 28), (coin_rect.left + 22, coin_rect.centery), 7, 2)
+        draw_text(screen, self.tiny_font, f"{int(self.profile.get('coins', 0)):,} COINS",
+                  (255, 221, 139), (coin_rect.left + 42, coin_rect.centery),
+                  anchor="midleft", shadow=False)
 
-        music_label = "MUSIC: ON" if self.sound.music_enabled else "MUSIC: OFF"
-        effects_label = "SFX: ON" if self.sound.on else "SFX: OFF"
+        # Settings and upgrades remain permanently available from Home.
+        for rect, label, accent in (
+            (layout["upgrades_button"], "UPGRADES", (255, 190, 86)),
+            (layout["settings_button"], "SETTINGS", (87, 207, 245)),
+        ):
+            hover = rect.collidepoint(pygame.mouse.get_pos())
+            pygame.draw.rect(screen, (2, 7, 14), rect.move(0, 3), border_radius=12)
+            pygame.draw.rect(screen, (20, 40, 56) if hover else (9, 23, 38), rect, border_radius=12)
+            pygame.draw.rect(screen, accent if hover else (63, 97, 117), rect,
+                             2 if hover else 1, border_radius=12)
+            draw_text(screen, self.small_font, label, accent if hover else WHITE,
+                      rect.center, shadow=False)
+
+        left, center, right = layout["left"], layout["center"], layout["right"]
+        team_rect, career_rect, upgrade_rect = layout["team"], layout["career"], layout["upgrades"]
+
+        # Left: animated player showcase.
+        kit = KITS[self.kit_indices[0] % len(KITS)]
+        self._draw_home_panel(left, (72, 205, 255), (6, 17, 31))
+        # Subtle angled broadcast stripes behind the characters.
+        deco = pygame.Surface((left.w - 8, left.h - 8), pygame.SRCALPHA)
+        for i in range(7):
+            x0 = int(i * (left.w / 5.4))
+            pygame.draw.polygon(deco, (45, 143, 190, 18),
+                                [(x0, 0), (x0 + 28, 0), (x0 - 75, deco.get_height()),
+                                 (x0 - 103, deco.get_height())])
+        screen.blit(deco, (left.x + 4, left.y + 4))
+        draw_text(screen, self.tiny_font, "PLAYER SPOTLIGHT", (102, 213, 249),
+                  (left.centerx, left.top + 28), shadow=False)
+        draw_text(screen, self.menu_font, "YOUR ARENA.", WHITE,
+                  (left.centerx, left.top + 62), shadow=False)
+        draw_text(screen, self.menu_font, "YOUR LEGACY.", (255, 185, 105),
+                  (left.centerx, left.top + 94), shadow=False)
+
+        # Player previews use the real in-game character renderer and chosen kits.
+        ground = left.bottom - 106
+        p1x = left.x + int(left.w * 0.36)
+        p2x = left.x + int(left.w * 0.70)
+        for p, px, face, phase in ((self.menu_p1, p1x, 1.0, 0.0),
+                                   (self.menu_p2, p2x, -1.0, 1.7)):
+            p.x = px
+            p.y = ground - 24 + math.sin(t * 0.075 + phase) * 4
+            p.facing_x, p.facing_y = face, math.sin(t * 0.025 + phase) * 0.08
+            p.draw(screen)
+        pygame.draw.ellipse(screen, (3, 8, 16),
+                            (left.x + 28, ground + 24, left.w - 56, 22))
+        draw_text(screen, self.small_font, kit[0], kit[3],
+                  (left.centerx, left.bottom - 66), shadow=False)
+        draw_text(screen, self.tiny_font, "CHANGE YOUR KIT IN CLUB", (155, 183, 202),
+                  (left.centerx, left.bottom - 43), shadow=False)
+        self.home_club_rect = pygame.Rect(left.x + 20, left.bottom - 34, left.w - 40, 26)
+
+        # Centre: featured tournament panel with a vector trophy and clean CTA.
+        feature = layout["feature"]
+        self._draw_home_panel(feature, (255, 190, 82), (8, 20, 45))
+        shine = pygame.Surface((feature.w - 8, feature.h - 8), pygame.SRCALPHA)
+        pygame.draw.circle(shine, (37, 108, 190, 52),
+                           (int(shine.get_width() * .75), int(shine.get_height() * .38)),
+                           int(min(feature.w, feature.h) * .34))
+        for i in range(6):
+            x0 = int(shine.get_width() * .58 + i * 35)
+            pygame.draw.polygon(shine, (166, 76, 207, 32),
+                                [(x0, 0), (x0 + 18, 0), (x0 - 78, shine.get_height()),
+                                 (x0 - 96, shine.get_height())])
+        screen.blit(shine, (feature.x + 4, feature.y + 4))
+        draw_text(screen, self.tiny_font, "FEATURED EVENT  ·  SEASON 01",
+                  (143, 205, 228), (feature.centerx, feature.top + 28), shadow=False)
+
+        # Cup illustration: simple high-resolution vector strokes, not a bitmap logo.
+        cup_cx = feature.centerx
+        cup_cy = feature.top + int(feature.h * .39)
+        cup_glow = pygame.Surface((feature.w, feature.h), pygame.SRCALPHA)
+        pygame.draw.circle(cup_glow, (255, 183, 81, 35),
+                           (feature.w // 2, int(feature.h * .40)), int(feature.h * .28))
+        screen.blit(cup_glow, feature.topleft)
+        cup_col = (255, 211, 119)
+        cup_shadow = (151, 97, 39)
+        pygame.draw.ellipse(screen, (30, 66, 102),
+                            (cup_cx - 68, cup_cy + 86, 136, 18))
+        pygame.draw.polygon(screen, cup_shadow, [
+            (cup_cx - 44, cup_cy - 49), (cup_cx + 44, cup_cy - 49),
+            (cup_cx + 34, cup_cy + 25), (cup_cx + 16, cup_cy + 48),
+            (cup_cx - 16, cup_cy + 48), (cup_cx - 34, cup_cy + 25)])
+        pygame.draw.polygon(screen, cup_col, [
+            (cup_cx - 36, cup_cy - 45), (cup_cx + 36, cup_cy - 45),
+            (cup_cx + 26, cup_cy + 20), (cup_cx + 12, cup_cy + 39),
+            (cup_cx - 12, cup_cy + 39), (cup_cx - 26, cup_cy + 20)])
+        pygame.draw.arc(screen, cup_col, (cup_cx - 67, cup_cy - 42, 42, 68),
+                        math.pi * 0.5, math.pi * 1.55, 6)
+        pygame.draw.arc(screen, cup_col, (cup_cx + 25, cup_cy - 42, 42, 68),
+                        -math.pi * 0.55, math.pi * 0.5, 6)
+        pygame.draw.rect(screen, cup_shadow, (cup_cx - 13, cup_cy + 39, 26, 24), border_radius=4)
+        pygame.draw.rect(screen, cup_col, (cup_cx - 43, cup_cy + 60, 86, 12), border_radius=5)
+        pygame.draw.rect(screen, (255, 230, 166), (cup_cx - 32, cup_cy + 63, 64, 5), border_radius=3)
+        draw_text(screen, self.big_font, "TOURNAMENTS", WHITE,
+                  (feature.centerx, feature.bottom - 100), shadow=True)
+        draw_text(screen, self.small_font, "CHAMPIONS LEAGUE  ·  WORLD CUP",
+                  (173, 210, 230), (feature.centerx, feature.bottom - 66), shadow=False)
+        self.home_tournament_cta = pygame.Rect(feature.x + 26, feature.bottom - 49,
+                                                feature.w - 52, 38)
+        self._draw_action_button(self.home_tournament_cta, "EXPLORE TOURNAMENTS  →",
+                                 (255, 190, 82), selected=False)
+
+        # Centre lower card: quick play action.
+        play_rect = layout["play"]
+        self._draw_home_panel(play_rect, (85, 220, 180), (7, 31, 37))
+        draw_text(screen, self.menu_font, "KICK OFF", WHITE,
+                  (play_rect.left + 25, play_rect.top + 29), anchor="midleft", shadow=False)
+        draw_text(screen, self.tiny_font, "1V1  ·  BOT  ·  SQUAD  ·  PENALTIES",
+                  (157, 197, 204), (play_rect.left + 25, play_rect.top + 58),
+                  anchor="midleft", shadow=False)
+        self.home_play_cta = pygame.Rect(play_rect.right - 160, play_rect.centery - 22, 140, 44)
+        self._draw_action_button(self.home_play_cta, "PLAY NOW  →", (91, 230, 177))
+
+        # Right: team, career progression and direct upgrade access.
+        self._draw_home_panel(team_rect, (255, 105, 147), (20, 19, 35))
+        draw_text(screen, self.tiny_font, "MY TEAM", (255, 135, 170),
+                  (team_rect.left + 23, team_rect.top + 23), anchor="midleft", shadow=False)
+        draw_text(screen, self.menu_font, kit[0], WHITE,
+                  (team_rect.left + 23, team_rect.top + 58), anchor="midleft", shadow=False)
+        draw_text(screen, self.tiny_font, "PLAYER KIT  ·  CLUB PROFILE",
+                  (165, 182, 202), (team_rect.left + 23, team_rect.top + 88),
+                  anchor="midleft", shadow=False)
+        rating = 75 + sum(int(v) for v in self.profile.get("upgrades", {}).values()) * 2
+        badge_cx, badge_cy = team_rect.right - 65, team_rect.centery + 7
+        pygame.draw.circle(screen, (4, 13, 28), (badge_cx, badge_cy), 43)
+        pygame.draw.circle(screen, (255, 190, 86), (badge_cx, badge_cy), 40, 3)
+        pygame.draw.circle(screen, (85, 194, 255), (badge_cx, badge_cy), 34, 1)
+        draw_text(screen, self.tiny_font, "OVR", (189, 208, 223),
+                  (badge_cx, badge_cy - 12), shadow=False)
+        draw_text(screen, self.menu_font, str(min(99, rating)), (255, 226, 162),
+                  (badge_cx, badge_cy + 13), shadow=False)
+
+        self._draw_home_panel(career_rect, (157, 128, 255), (17, 17, 39))
+        draw_text(screen, self.tiny_font, "CAREER PROGRESS", (184, 157, 255),
+                  (career_rect.left + 23, career_rect.top + 22), anchor="midleft", shadow=False)
+        draw_text(screen, self.menu_font, f"LEVEL {level:02d}", WHITE,
+                  (career_rect.left + 23, career_rect.top + 57), anchor="midleft", shadow=False)
         draw_text(screen, self.tiny_font,
-                  f"{music_label}  [B]     {effects_label}  [N]",
-                  (179, 201, 216), (W // 2, H - 17), shadow=False)
+                  f"{int(self.profile.get('wins', 0))} WINS  ·  {int(self.profile.get('total_goals', 0))} GOALS",
+                  (178, 192, 213), (career_rect.left + 23, career_rect.top + 86),
+                  anchor="midleft", shadow=False)
+        progress = pygame.Rect(career_rect.left + 23, career_rect.bottom - 31,
+                               career_rect.w - 46, 9)
+        pygame.draw.rect(screen, (38, 42, 67), progress, border_radius=5)
+        if xp % 250:
+            pygame.draw.rect(screen, (177, 139, 255),
+                             (progress.x, progress.y, int(progress.w * ((xp % 250) / 250)), progress.h),
+                             border_radius=5)
+        draw_text(screen, self.tiny_font, f"{xp % 250}/250 XP",
+                  (202, 188, 244), (career_rect.right - 54, career_rect.bottom - 46),
+                  shadow=False)
+
+        self._draw_home_panel(upgrade_rect, (255, 190, 86), (32, 21, 17))
+        draw_text(screen, self.tiny_font, "PLAYER UPGRADES", (255, 196, 102),
+                  (upgrade_rect.left + 23, upgrade_rect.top + 24), anchor="midleft", shadow=False)
+        for idx, (key, title) in enumerate(zip(self.upgrade_keys, self.upgrade_titles)):
+            y = upgrade_rect.top + 55 + idx * 28
+            lv = int(self.profile.get("upgrades", {}).get(key, 0))
+            draw_text(screen, self.tiny_font, title[:18], (197, 205, 209),
+                      (upgrade_rect.left + 23, y), anchor="midleft", shadow=False)
+            mini = pygame.Rect(upgrade_rect.right - 93, y - 5, 66, 8)
+            pygame.draw.rect(screen, (61, 46, 36), mini, border_radius=4)
+            if lv:
+                pygame.draw.rect(screen, (255, 184, 78),
+                                 (mini.x, mini.y, int(mini.w * lv / 5), mini.h), border_radius=4)
+            draw_text(screen, self.tiny_font, f"{lv}/5", (255, 221, 155),
+                      (upgrade_rect.right - 15, y), anchor="midright", shadow=False)
+        self.home_upgrade_cta = pygame.Rect(upgrade_rect.left + 18, upgrade_rect.bottom - 43,
+                                             upgrade_rect.w - 36, 32)
+        self._draw_action_button(self.home_upgrade_cta, "OPEN UPGRADES  →", (255, 190, 86))
+
+        # Bottom category bar keeps the home screen tidy; each destination has its own page.
+        nav_bg = pygame.Rect(0, H - 60, W, 60)
+        pygame.draw.rect(screen, (3, 8, 19), nav_bg)
+        pygame.draw.line(screen, (43, 77, 102), (0, nav_bg.top), (W, nav_bg.top), 1)
+        nav_labels = ("PLAY NOW", "TOURNAMENTS", "TRAINING", "ONLINE", "CAREER", "CLUB")
+        for i, (rect, label) in enumerate(zip(layout["nav"], nav_labels)):
+            self._draw_home_nav_button(rect, label, i, selected=(i == self.menu_selection))
+
+        music_label = "MUSIC ON" if self.sound.music_enabled else "MUSIC OFF"
+        effects_label = "SFX ON" if self.sound.on else "SFX OFF"
+        draw_text(screen, self.tiny_font, f"{music_label}  [B]   ·   {effects_label}  [N]",
+                  (133, 162, 181), (W // 2, H - 70), shadow=False)
         if WEB_BUILD and self.net_msg:
-            draw_text(screen, self.small_font, self.net_msg, GOLD, (W // 2, H - 45))
+            draw_text(screen, self.tiny_font, self.net_msg, GOLD, (W // 2, H - 82))
         self.draw_home_fullscreen_button()
 
     def events_customize(self, event):
@@ -12973,5 +13228,6 @@ async def main():
 if __name__ == "__main__":
     asyncio.run(main())
 
+ 
 
 #cd /workspaces/hyper-soccer && python3 -m py_compile main.py && pygbag --build . && git add -A && git commit -m "Fix syntax errors and settings cooldown" && git push
