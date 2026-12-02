@@ -308,10 +308,6 @@ def setup_web_fullscreen_ui():
           return !!(document.fullscreenElement || document.webkitFullscreenElement);
         }
 
-        function isFullscreen() {
-          return !!(document.fullscreenElement || document.webkitFullscreenElement);
-        }
-
         var homeUiActive = false;
         function hideFullscreenButton() {
           if (!button) return;
@@ -5381,6 +5377,18 @@ def draw_3d_player(surface, player, projected=True):
         pygame.draw.ellipse(layer, GOLD if kick and side == 1 else (31, 42, 57), shoe)
         pygame.draw.ellipse(layer, (180, 194, 207), rect(foot_x - 5, foot_y, 10, 3))
 
+    # Small kit-coloured arm fins swing with the stride, adding motion while
+    # preserving the game's rounded mascot silhouette and original face style.
+    arm_swing = math.sin(t * 2.3) * min(5.5, speed * 0.85) if moving else math.sin(t * 0.7) * 1.2
+    for side in (-1, 1):
+        shoulder = point(cx + side * 18, cy + 2)
+        hand = point(cx + side * (29 + arm_swing * side * 0.45), cy + 10 + arm_swing * side * 0.35)
+        pygame.draw.line(layer, (5, 10, 18), shoulder, hand, sc(9))
+        pygame.draw.line(layer, player.dark_color, shoulder, hand, sc(7))
+        pygame.draw.line(layer, player.color, (shoulder[0], shoulder[1] - sc(1)),
+                         (hand[0], hand[1] - sc(1)), sc(4))
+        pygame.draw.circle(layer, player.light_color, hand, sc(3.2))
+
     # Extruded underside and outer rim create visible volume without changing the shape.
     shape(layer, (4, 9, 17), cx, cy, rx, ry, extra=3.8, offset=(4.0, 7.0))
     shape(layer, player.dark_color, cx, cy, rx, ry, extra=2.2, offset=(1.7, 3.0))
@@ -6758,7 +6766,7 @@ class Game:
     def __init__(self):
         self.blue_score = 0
         self.red_score = 0
-        self.mode = None            # None / "pvp" / "bot" / "host" / "client"
+        self.mode = None            # None / "pvp" / "bot" / "training" / "host" / "client"
         self.state = "menu"         # menu / online_menu / join / lobby / countdown / play / goal / paused / finished
         self.prev_state = "play"
         # Hybrid squads use two human online players and let AI fill the two open slots.
@@ -6781,9 +6789,11 @@ class Game:
         self.game_back_rect = pygame.Rect(18, 16, 48, 48)
         self.menu_selection = 0
         menu_w = min(650, W - 150)
-        menu_h = 64
+        menu_h = 54
         menu_x = (W - menu_w) // 2
-        self.menu_rects = [pygame.Rect(menu_x, 205 + i * 70, menu_w, menu_h) for i in range(6)]
+        # Seven compact tiles fit above the footer without colliding with the
+        # bottom-right home fullscreen control on desktop or landscape phones.
+        self.menu_rects = [pygame.Rect(menu_x, 205 + i * 60, menu_w, menu_h) for i in range(7)]
         self.on_rects = [pygame.Rect(W // 2 - 260, 175, 520, 70),
                          pygame.Rect(W // 2 - 260, 275, 520, 84),
                          pygame.Rect(W // 2 - 260, 375, 520, 84)]
@@ -6874,6 +6884,19 @@ class Game:
         self.tournament_losses = 0
         self.tournament_completed = False
         self.tournament_result = ""
+        self.training_duration = 90 * 60.0
+        self.training_goals = 0
+        self.training_targets = [0, 0, 0]
+        self.training_runs = 0
+        self.training_best = 0
+        self.training_xp_reward = 0
+        self.atmosphere_rng = random.Random(2026)
+        self.atmosphere_particles = [
+            (self.atmosphere_rng.uniform(0, W), self.atmosphere_rng.uniform(0, H),
+             self.atmosphere_rng.uniform(0.35, 1.45), self.atmosphere_rng.uniform(0.6, 1.8),
+             self.atmosphere_rng.uniform(0, math.tau))
+            for _ in range(100)
+        ]
         self.customize_rect = pygame.Rect(30, 22, 190, 46)
         self.upgrade_rect = pygame.Rect(30, 80, 190, 46)
         self.kit_indices = [0, 1]
@@ -7058,6 +7081,10 @@ class Game:
             "total_goals": 0,
             "wins": 0,
             "matches": 0,
+            "xp": 0,
+            "level": 1,
+            "training_runs": 0,
+            "training_best": 0,
             "audio": {"music": True, "effects": True},
         }
         self.profile_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -7071,6 +7098,10 @@ class Game:
             profile["total_goals"] = max(0, int(stored.get("total_goals", 0)))
             profile["wins"] = max(0, int(stored.get("wins", 0)))
             profile["matches"] = max(0, int(stored.get("matches", 0)))
+            profile["xp"] = max(0, int(stored.get("xp", 0)))
+            profile["level"] = max(1, 1 + profile["xp"] // 250)
+            profile["training_runs"] = max(0, int(stored.get("training_runs", 0)))
+            profile["training_best"] = max(0, int(stored.get("training_best", 0)))
             saved_upgrades = stored.get("upgrades", {})
             if not isinstance(saved_upgrades, dict):
                 saved_upgrades = {}
@@ -7230,7 +7261,9 @@ class Game:
         self.slot_is_human = human
 
     def match_players(self):
-        """Return the active on-pitch players in stable snapshot/owner order."""
+        """Return active footballers; the training arena is a solo shooting drill."""
+        if getattr(self, "mode", None) == "training":
+            return (self.p1,)
         if getattr(self, "squad_mode", False):
             return (self.p1, self.p2, self.p3, self.p4)
         return (self.p1, self.p2)
@@ -7276,7 +7309,11 @@ class Game:
         self.blue_score = 0
         self.red_score = 0
         self.clock_frames = 0.0
-        self.match_duration = self.settings["len"] * 60.0
+        self.match_duration = (self.training_duration if mode == "training"
+                                else self.settings["len"] * 60.0)
+        self.training_goals = 0
+        self.training_targets = [0, 0, 0]
+        self.training_xp_reward = 0
         self.overtime = False
         self.stats = self.new_stats()
         self.match_rewarded = False
@@ -7439,6 +7476,8 @@ class Game:
         self.reset_positions()
 
     def side_name(self, n):
+        if self.mode == "training":
+            return "PLAYER" if n == 1 else "KEEPER"
         if self.mode in ("host", "client"):
             nm = self.lobby_names[n - 1] or ("BLUE", "RED")[n - 1]
             return nm.upper()[:10]
@@ -8443,6 +8482,11 @@ class Game:
             self.tournament_completed = False
             self.tournament_result = ""
             self.start_match("bot")
+        elif i == 6:
+            self.tournament_active = False
+            self.tournament_completed = False
+            self.tournament_result = ""
+            self.start_match("training")
 
     def events_menu(self, event):
         if event.type == pygame.MOUSEMOTION:
@@ -8478,6 +8522,8 @@ class Game:
                 self.menu_choose(3)
             elif k in (pygame.K_5, pygame.K_KP5):
                 self.menu_choose(4)
+            elif k in (pygame.K_7, pygame.K_KP7):
+                self.menu_choose(6)
             elif k in (pygame.K_o,):
                 self.open_settings()
             elif k in (pygame.K_1, pygame.K_KP1):
@@ -8490,7 +8536,7 @@ class Game:
                 self.menu_selection = max(0, self.menu_selection - 1)
                 self.sound.play("click")
             elif k in (pygame.K_DOWN, pygame.K_s):
-                self.menu_selection = min(5, self.menu_selection + 1)
+                self.menu_selection = min(6, self.menu_selection + 1)
                 self.sound.play("click")
             elif k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                 self.menu_choose(self.menu_selection)
@@ -9477,7 +9523,10 @@ class Game:
             self.goal_timer -= dt
             if self.goal_timer <= 0:
                 if self.clock_frames >= self.match_duration:
-                    self.end_regulation()
+                    if self.mode == "training":
+                        self.finish_match()
+                    else:
+                        self.end_regulation()
                 else:
                     self.reset_positions()
                     self.begin_countdown(95)
@@ -9516,6 +9565,9 @@ class Game:
             self.p1.update(*in1, dt, self.particles)
             if self.mode == "pvp":
                 self.p2.update(*in2, dt, self.particles)
+            elif self.mode == "training":
+                # Solo drill: the two keepers are the targets; no opponent bot.
+                self.p2.vx = self.p2.vy = 0.0
             else:
                 self.p2.update(*self.bot_inputs(dt), dt, self.particles)
                 self.bot_actions(dt)
@@ -9554,19 +9606,28 @@ class Game:
         holder = self.ball.owner
         if holder is not None:
             self.stats["poss"][1 if holder.is_p2 else 0] += dt
-        self.update_powerups(dt)
+        if self.mode != "training":
+            self.update_powerups(dt)
 
         self.update_particles(dt)
         self.record_replay_frame(dt)
 
         if self.ball.x < FIELD_LEFT - 2 and GOAL_TOP <= self.ball.y <= GOAL_BOTTOM:
-            self.score_goal(2)
+            if self.mode == "training":
+                self.ball.release_owner()
+                self.ball.x, self.ball.y = W * 0.43, FIELD_CY
+                self.ball.vx = self.ball.vy = self.ball.lift = 0.0
+            else:
+                self.score_goal(2)
         elif self.ball.x > FIELD_RIGHT + 2 and GOAL_TOP <= self.ball.y <= GOAL_BOTTOM:
             self.score_goal(1)
 
         if self.state == "play":
             self.clock_frames += dt
-            if not self.overtime and self.clock_frames >= self.match_duration:
+            if self.mode == "training":
+                if self.clock_frames >= self.match_duration:
+                    self.finish_match()
+            elif not self.overtime and self.clock_frames >= self.match_duration:
                 self.end_regulation()
             elif self.overtime and self.clock_frames >= self.match_duration + OT_FRAMES:
                 if self.blue_score == self.red_score:
@@ -9687,12 +9748,12 @@ class Game:
                 self.tournament_active = False
                 self.tournament_completed = True
                 if self.tournament_wins >= 2:
-                    self.tournament_result = "TOURNAMENT CHAMPION!"
+                    self.tournament_result = "WORLD CUP CHAMPION!"
                     self.profile["coins"] += 75
-                    self.last_match_reward = "CUP CHAMPION BONUS: +75 COINS"
+                    self.last_match_reward = "WORLD CUP CHAMPION BONUS: +75 COINS"
                 else:
-                    self.tournament_result = "TOURNAMENT COMPLETE"
-                    self.last_match_reward = "GOOD RUN! TRY THE CUP AGAIN"
+                    self.tournament_result = "WORLD CUP COMPLETE"
+                    self.last_match_reward = "GOOD RUN! TRY THE WORLD CUP AGAIN"
                 self.save_profile()
         self.state = "finished"
         self.powerups = []
@@ -10026,8 +10087,8 @@ class Game:
                 random.randint(2, 6), random.randint(30, 60), 0.06))
 
     def award_goal_coins(self, player_number):
-        """Grant career coins when the main player scores a genuine shot goal."""
-        if self.mode not in ("bot", "pvp", "squad") or player_number != 1:
+        """Grant career coins and XP when the main player scores a genuine goal."""
+        if self.mode not in ("bot", "pvp", "squad", "training") or player_number != 1:
             return
         if self.ball.last_shot_side != 1:
             return  # don't award coins for an own goal or an opponent's shot
@@ -10036,7 +10097,14 @@ class Game:
         amount = 10 if from_own_half else 5
         self.profile["coins"] += amount
         self.profile["total_goals"] += 1
-        self.coin_message = f"+{amount} COINS  ·  " + ("LONG-RANGE GOAL!" if from_own_half else "GOAL!")
+        self.profile["xp"] = int(self.profile.get("xp", 0)) + 12
+        self.profile["level"] = 1 + self.profile["xp"] // 250
+        if self.mode == "training":
+            self.training_goals += 1
+            target_slot = min(2, max(0, int((self.ball.y - GOAL_TOP) /
+                                            max(1.0, GOAL_BOTTOM - GOAL_TOP) * 3)))
+            self.training_targets[target_slot] += 1
+        self.coin_message = f"+{amount} COINS  ·  +12 XP  ·  " + ("LONG-RANGE GOAL!" if from_own_half else "GOAL!")
         self.coin_timer = 130.0
         self.save_profile()
         self.sound.play("pickup", 0.85)
@@ -10046,6 +10114,20 @@ class Game:
         if self.match_rewarded:
             return
         self.match_rewarded = True
+        if self.mode == "training":
+            goals = int(self.training_goals)
+            xp_gain = 25 + goals * 8
+            coin_gain = min(40, goals * 4)
+            self.profile["training_runs"] = int(self.profile.get("training_runs", 0)) + 1
+            self.profile["training_best"] = max(int(self.profile.get("training_best", 0)), goals)
+            self.profile["xp"] = int(self.profile.get("xp", 0)) + xp_gain
+            self.profile["level"] = 1 + self.profile["xp"] // 250
+            self.profile["coins"] = int(self.profile.get("coins", 0)) + coin_gain
+            self.training_xp_reward = xp_gain
+            self.last_match_reward = f"TRAINING REWARD  ·  +{xp_gain} XP  ·  +{coin_gain} COINS"
+            self.coin_message = self.last_match_reward
+            self.save_profile()
+            return
         if self.mode not in ("bot", "pvp", "squad"):
             return
         if self.penalty_finished and not self.penalty_standalone and self.penalty_winner in (0, 1):
@@ -10057,6 +10139,10 @@ class Game:
         else:
             winner = 0
         self.profile["matches"] += 1
+        xp_gain = 25 + (35 if winner == 1 else 10 if winner == 0 else 0)
+        xp_gain += min(30, int(self.blue_score) * 5)
+        self.profile["xp"] = int(self.profile.get("xp", 0)) + xp_gain
+        self.profile["level"] = 1 + self.profile["xp"] // 250
         if winner == 1:
             self.profile["coins"] += 30
             self.profile["wins"] += 1
@@ -10070,6 +10156,7 @@ class Game:
             self.coin_timer = 150.0
         else:
             self.last_match_reward = "NO WIN BONUS THIS MATCH — GOALS STILL EARN COINS"
+        self.last_match_reward += f"  ·  +{xp_gain} XP"
         self.save_profile()
 
     def score_goal(self, player_number):
@@ -10394,10 +10481,13 @@ class Game:
                       rect.center, shadow=False)
 
         # Small live status strip above the mode cards.
-        strip = pygame.Rect(W // 2 - 160, 180, 320, 20)
+        strip = pygame.Rect(W // 2 - 210, 180, 420, 20)
         pygame.draw.rect(screen, (4, 14, 25), strip, border_radius=8)
         pygame.draw.circle(screen, (95, 235, 165), (strip.left + 13, strip.centery), 4)
-        draw_text(screen, self.tiny_font, "ARCADE MODES  /  SEASON 01",
+        level = int(self.profile.get("level", 1))
+        xp = int(self.profile.get("xp", 0))
+        draw_text(screen, self.tiny_font,
+                  f"LEVEL {level:02d}  /  {xp % 250:03d} OF 250 XP  /  SEASON 01",
                   (161, 190, 208), (strip.centerx + 8, strip.centery), shadow=False)
 
         options = [
@@ -10406,14 +10496,15 @@ class Game:
             ("ONLINE PARTY", "Create a room or join a friend's party"),
             ("PENALTY SHOOTOUTS", "Pick your shot. Beat the goalkeeper"),
             ("2V2 SQUAD", "You and an AI teammate vs a rival AI duo"),
-            ("TOURNAMENT", "Play a three-match cup and earn the champion title"),
+            ("WORLD CUP", "Win three cup matches and claim the champion title"),
+            ("TRAINING ARENA", "Practice shots, beat the keeper and set your best"),
         ]
         for i, (name, description) in enumerate(options):
             self.draw_button(self.menu_rects[i], self.menu_selection == i, name, description)
 
         music_label = "MUSIC: ON" if self.sound.music_enabled else "MUSIC: OFF"
         effects_label = "SFX: ON" if self.sound.on else "SFX: OFF"
-        footer = f"TAP A MODE TO PLAY     {music_label}  [B]     {effects_label}  [N]"
+        footer = f"SELECT A MODE     {music_label}  [B]     {effects_label}  [N]"
         draw_text(screen, self.tiny_font, footer, (179, 201, 216), (W // 2, H - 19), shadow=False)
         if WEB_BUILD and self.net_msg:
             draw_text(screen, self.small_font, self.net_msg, GOLD, (W // 2, H - 45))
@@ -11254,6 +11345,41 @@ class Game:
             pygame.draw.ellipse(target, (115, 220, 255, 12),
                                 (sx - radius, sy - radius // 2, radius * 2, radius))
 
+        # Spectator LEDs shimmer in a deterministic pattern so the stands feel alive
+        # without creating per-frame random flicker or extra allocations.
+        crowd_palette = ((75, 190, 255), (255, 170, 95), (235, 245, 255), (120, 235, 180))
+        for i in range(34):
+            cx = (i * 137 + 31) % W
+            upper_y = 8 + (i * 17) % max(24, FIELD_TOP - 16)
+            lower_span = max(24, H - FIELD_BOTTOM - 16)
+            lower_y = FIELD_BOTTOM + 8 + (i * 19) % lower_span
+            glow = 0.5 + 0.5 * math.sin(t * (0.025 + (i % 4) * 0.004) + i * 1.7)
+            col = crowd_palette[i % len(crowd_palette)]
+            alpha = int(18 + glow * 42)
+            rr = 1 + int(glow * 1.5)
+            pygame.draw.circle(target, (*col, alpha), (cx, upper_y), rr)
+            pygame.draw.circle(target, (*col, alpha), ((cx + 83) % W, lower_y), rr)
+
+        # Stadium-specific weather: warm drifting dust, soft snow, or fine rain.
+        weather_mode = int(getattr(self, "stadium_index", 0))
+        if weather_mode == 1:  # Sunset Beach: slow gold dust motes
+            for i, (sx, sy, speed, size, phase) in enumerate(self.atmosphere_particles[:26]):
+                x = int((sx + t * speed * 0.42 + math.sin(t * 0.018 + phase) * 14) % W)
+                y = int((sy - t * speed * 0.24) % H)
+                alpha = int(18 + 30 * (0.5 + 0.5 * math.sin(t * 0.035 + phase)))
+                pygame.draw.circle(target, (255, 205, 135, alpha), (x, y), max(1, int(size)))
+        elif weather_mode == 2:  # Frost Dome: falling snow
+            for i, (sx, sy, speed, size, phase) in enumerate(self.atmosphere_particles[:58]):
+                x = int((sx + math.sin(t * 0.012 + phase) * 20) % W)
+                y = int((sy + t * speed * 1.55) % H)
+                alpha = int(75 + 95 * (0.5 + 0.5 * math.sin(t * 0.03 + phase)))
+                pygame.draw.circle(target, (205, 235, 255, alpha), (x, y), max(1, int(size)))
+        elif weather_mode == 3:  # Jungle Cup: slanted rain streaks
+            for sx, sy, speed, size, phase in self.atmosphere_particles[:76]:
+                x = int((sx - t * speed * 1.6) % W)
+                y = int((sy + t * speed * 3.2) % H)
+                pygame.draw.line(target, (150, 220, 205, 58), (x, y), (x - 5, y + 13), 1)
+
     def draw_hud(self):
         online = self.mode in ("host", "client")
         draw_text(screen, self.tiny_font, self.stadium_names[self.stadium_index],
@@ -11287,6 +11413,9 @@ class Game:
         elif self.mode == "pvp":
             controls_text = ("BLUE: WASD - E SHOOT - R TACKLE - LSHIFT DASH - Q CURVE/AIR     "
                              "RED: ARROWS - P SHOOT - L TACKLE - RSHIFT DASH - PERIOD CURVE/AIR")
+        elif self.mode == "training":
+            controls_text = (f"SHOOTING LAB  ·  GOALS {self.training_goals}  ·  BEST {self.profile.get('training_best', 0)}"
+                             "     MOVE: WASD  ·  HOLD E TO CHARGE  ·  Q: CURVE / AIR  ·  SHIFT: DASH")
         else:
             controls_text = ("MOVE: WASD / ARROWS  -  SHOOT: E / P  -  TACKLE: R / L  -  DASH: SHIFT  -  Q: CURVE / AIR"
                              "     RED: BOT")
@@ -11381,10 +11510,14 @@ class Game:
 
         draw_text(screen, self.tiny_font, "HYPER SOCCER  /  FINAL WHISTLE",
                   (145, 184, 198), (88, 24), anchor="topleft", shadow=False)
-        draw_text(screen, self.big_font, "MATCH REPORT", WHITE,
+        report_title = "TRAINING RESULTS" if self.mode == "training" else "MATCH REPORT"
+        draw_text(screen, self.big_font, report_title, WHITE,
                   (88, 44), anchor="topleft")
-        if self.tournament_active or self.tournament_completed:
-            report_subtitle = (f"CUP MATCH {min(3, self.tournament_round - 1)} / 3"
+        if self.mode == "training":
+            report_subtitle = (f"{self.training_goals} GOALS  ·  PERSONAL BEST "
+                               f"{self.profile.get('training_best', 0)}  ·  +{self.training_xp_reward} XP")
+        elif self.tournament_active or self.tournament_completed:
+            report_subtitle = (f"WORLD CUP MATCH {min(3, self.tournament_round - 1)} / 3"
                                f"  ·  WINS {self.tournament_wins}")
             if self.tournament_completed:
                 report_subtitle = self.tournament_result[:34]
@@ -11422,7 +11555,10 @@ class Game:
                   (score_panel.centerx, score_panel.centery - 3))
         shootout_decided = (not self.penalty_standalone and self.penalty_finished
                             and self.penalty_winner in (0, 1))
-        if shootout_decided:
+        if self.mode == "training":
+            result = f"PRACTICE COMPLETE  ·  {self.training_goals} TARGETS HIT"
+            result_col = GOLD
+        elif shootout_decided:
             winner_side = self.penalty_winner + 1
             result = f"{self.side_name(winner_side)} WIN ON PENALTIES"
             result_col = self.p1.color if winner_side == 1 else self.p2.color
@@ -11435,6 +11571,25 @@ class Game:
             result, result_col = "IT'S A DRAW", GOLD
         draw_text(screen, self.tiny_font, result.upper(), result_col,
                   (score_panel.centerx, score_panel.bottom - 14), shadow=False)
+
+        if self.tournament_active or self.tournament_completed:
+            completed_matches = 3 if self.tournament_completed else max(0, min(3, self.tournament_round - 1))
+            progress_width, progress_gap = 260, 8
+            px = W // 2 - (progress_width * 3 + progress_gap * 2) // 2
+            py = 222
+            for i in range(3):
+                segment = pygame.Rect(px + i * (progress_width + progress_gap), py,
+                                      progress_width, 5)
+                pygame.draw.rect(screen, (43, 58, 70), segment, border_radius=3)
+                if i < completed_matches:
+                    pygame.draw.rect(screen, GOLD, segment, border_radius=3)
+            draw_text(screen, self.tiny_font,
+                      f"WORLD CUP PROGRESS  ·  {completed_matches}/3 MATCHES  ·  {self.tournament_wins} WINS",
+                      (174, 195, 208), (W // 2, 234), shadow=False)
+        elif self.mode == "training":
+            draw_text(screen, self.tiny_font,
+                      f"TARGETS  ·  HIGH {self.training_targets[0]}  /  CENTRE {self.training_targets[1]}  /  LOW {self.training_targets[2]}",
+                      (174, 195, 208), (W // 2, 234), shadow=False)
 
         # Four award cards, aligned to a single grid with plenty of breathing room.
         draw_text(screen, self.small_font, "SPOTLIGHT AWARDS", WHITE,
@@ -11557,12 +11712,13 @@ class Game:
         # Career progress is a footer, not another full-width block of text.
         footer_y = 548
         footer_items = [
+            (f"LEVEL  {self.profile.get('level', 1)}", (205, 165, 255)),
             (f"COINS  {self.profile['coins']}", GOLD),
             (f"CAREER GOALS  {self.profile['total_goals']}", (139, 208, 255)),
             (f"WINS  {self.profile['wins']}", (127, 235, 180)),
         ]
-        pill_w, pill_h, pill_gap = 205, 34, 14
-        footer_left = (W - (pill_w * 3 + pill_gap * 2)) // 2
+        pill_w, pill_h, pill_gap = 170, 34, 12
+        footer_left = (W - (pill_w * 4 + pill_gap * 3)) // 2
         for i, (label, col) in enumerate(footer_items):
             pill = pygame.Rect(footer_left + i * (pill_w + pill_gap), footer_y, pill_w, pill_h)
             pygame.draw.rect(screen, (18, 32, 44), pill, border_radius=12)
@@ -11573,6 +11729,8 @@ class Game:
         video_label = "WATCH REPLAY  [H]" if self.goal_replays else "REPLAY  [H]"
         if self.mode == "client":
             rematch_label = "WAIT FOR HOST"
+        elif self.mode == "training":
+            rematch_label = "PRACTICE AGAIN  [SPACE]"
         elif self.tournament_completed:
             rematch_label = "MENU  [SPACE]"
         elif self.tournament_active:
@@ -11725,7 +11883,9 @@ class Game:
 
         apply_state(self.replay_actor1, frame["p1"])
         apply_state(self.replay_actor2, frame["p2"])
-        replay_actors = [self.replay_actor1, self.replay_actor2]
+        replay_actors = [self.replay_actor1]
+        if self.mode != "training":
+            replay_actors.append(self.replay_actor2)
         if frame.get("p3") and frame.get("p4"):
             if self.replay_actor3 is None:
                 self.replay_actor3 = Player(frame["p3"]["x"], frame["p3"]["y"],
@@ -12032,6 +12192,17 @@ class Game:
             p.draw(self.fx_layer, project_field_point)
         cv.blit(self.fx_layer, (0, 0))
 
+        if self.mode == "training":
+            # Three floating bullseyes make the shooting drill easy to read.
+            for target_i, target_y in enumerate((GOAL_TOP + 35, FIELD_CY, GOAL_BOTTOM - 35)):
+                tx, ty = project_field_point(FIELD_RIGHT - 8, target_y)
+                depth = field_depth_scale(target_y)
+                radius = max(9, int((15 + 2 * math.sin(self.ui_t * 0.11 + target_i)) * depth))
+                target_col = ((105, 220, 255), (255, 215, 105), (145, 245, 180))[target_i]
+                pygame.draw.circle(cv, (*target_col, 90), (tx, ty), radius + 6, 2)
+                pygame.draw.circle(cv, target_col, (tx, ty), radius, 2)
+                pygame.draw.circle(cv, (245, 250, 255), (tx, ty), max(2, radius // 4))
+
         for pu in self.powerups:
             px, py = project_field_point(pu["x"], pu["y"])
             draw_powerup(cv, pu["t"], px, py, self.ui_t,
@@ -12119,7 +12290,15 @@ class Game:
             pygame.draw.polygon(cv, GOLD, [(ax - 7, ay - 8), (ax + 7, ay - 8), (ax, ay + 2)])
 
         screen.fill((10, 14, 12))
-        screen.blit(cv, (offx, offy))
+        if self.state == "goal":
+            # A restrained 3% camera push gives goals a cinematic beat without
+            # changing physics coordinates or obscuring the touch controls.
+            zoom = 1.0 + 0.03 * (0.5 + 0.5 * math.sin(self.ui_t * 0.12))
+            zw, zh = int(W * zoom), int(H * zoom)
+            zoomed = pygame.transform.smoothscale(cv, (zw, zh))
+            screen.blit(zoomed, ((W - zw) // 2 + offx, (H - zh) // 2 + offy))
+        else:
+            screen.blit(cv, (offx, offy))
 
         self.draw_hud()
         self.draw_touch_controls()
@@ -12206,5 +12385,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
- 
