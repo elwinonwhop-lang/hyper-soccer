@@ -78,8 +78,12 @@ PROTO = 5            # hybrid 2v2 plus authoritative sliding-keeper snapshots
 MAGIC = "HSOC"
 INTERP_DELAY = 0.105  # seconds behind the host; gives WebSocket jitter room to settle
 
-MENU_STATES = ("menu", "online_menu", "join", "lobby", "settings", "customize", "upgrades", "stadiums")
-BACK_NAV_STATES = ("online_menu", "join", "lobby", "settings", "customize", "upgrades", "stadiums",
+MENU_STATES = ("menu", "play_menu", "tournaments", "tournament_setup", "tournament_bracket",
+               "training_menu", "manage_menu", "career", "online_menu", "join", "lobby",
+               "settings", "customize", "upgrades", "stadiums")
+BACK_NAV_STATES = ("play_menu", "tournaments", "tournament_setup", "tournament_bracket",
+                   "training_menu", "manage_menu", "career", "online_menu", "join", "lobby",
+                   "settings", "customize", "upgrades", "stadiums",
                    "penalties", "penalty_finished", "finished", "replay")
 GAME_STATES = ("countdown", "play", "goal", "finished")
 STATE_IDX = {"countdown": 0, "play": 1, "goal": 2, "finished": 3}
@@ -87,6 +91,27 @@ IDX_STATE = {v: k for k, v in STATE_IDX.items()}
 
 OT_FRAMES = 60 * 60                      # golden goal lasts at most 60 seconds
 MATCH_LENGTHS = (60, 90, 120, 180)       # selectable match lengths (seconds)
+
+# Tournament entrants are display names only; no external logos or assets are required.
+CHAMPIONS_LEAGUE_TEAMS = (
+    "Real Madrid", "Barcelona", "Atletico Madrid", "Manchester City",
+    "Arsenal", "Liverpool", "Manchester United", "Chelsea",
+    "Bayern Munich", "Borussia Dortmund", "Bayer Leverkusen", "Paris SG",
+    "Inter Milan", "AC Milan", "Juventus", "Napoli",
+    "Benfica", "Porto", "Sporting CP", "Ajax",
+    "PSV Eindhoven", "Feyenoord", "Celtic", "Rangers",
+    "Galatasaray", "Fenerbahce", "Shakhtar Donetsk", "Club Brugge",
+    "Monaco", "Tottenham", "Roma", "Atalanta",
+)
+WORLD_CUP_COUNTRIES = (
+    "Canada", "United States", "Mexico", "Argentina", "Brazil", "Uruguay",
+    "Colombia", "Ecuador", "France", "England", "Spain", "Germany",
+    "Portugal", "Netherlands", "Belgium", "Croatia", "Switzerland",
+    "Denmark", "Sweden", "Norway", "Poland", "Türkiye", "Morocco",
+    "Senegal", "Ghana", "Nigeria", "Ivory Coast", "Egypt", "Japan",
+    "South Korea", "Australia", "New Zealand",
+)
+TOURNAMENT_ROUND_NAMES = ("ROUND OF 16", "QUARTER-FINAL", "SEMI-FINAL", "FINAL")
 
 # Power-ups: 0 = speed, 1 = mega shot, 2 = freeze
 PU_NAMES = ("SPEED", "MEGA SHOT", "FREEZE")
@@ -6788,12 +6813,15 @@ class Game:
         # Dedicated in-match back arrow; kept separate from menu navigation.
         self.game_back_rect = pygame.Rect(18, 16, 48, 48)
         self.menu_selection = 0
-        menu_w = min(650, W - 150)
-        menu_h = 54
-        menu_x = (W - menu_w) // 2
-        # Seven compact tiles fit above the footer without colliding with the
-        # bottom-right home fullscreen control on desktop or landscape phones.
-        self.menu_rects = [pygame.Rect(menu_x, 205 + i * 60, menu_w, menu_h) for i in range(7)]
+        # Six clean category cards replace the old crowded list of every game mode.
+        home_margin, home_gap = 48, 20
+        home_card_w = (W - home_margin * 2 - home_gap * 2) // 3
+        home_card_h = 132
+        self.menu_rects = [
+            pygame.Rect(home_margin + col * (home_card_w + home_gap),
+                        228 + row * (home_card_h + 20), home_card_w, home_card_h)
+            for row in range(2) for col in range(3)
+        ]
         self.on_rects = [pygame.Rect(W // 2 - 260, 175, 520, 70),
                          pygame.Rect(W // 2 - 260, 275, 520, 84),
                          pygame.Rect(W // 2 - 260, 375, 520, 84)]
@@ -6879,11 +6907,29 @@ class Game:
         self.stadium_choice_rects = [pygame.Rect(W // 2 - 430 + i * 220, H // 2 - 30, 200, 190)
                                      for i in range(4)]
         self.tournament_active = False
-        self.tournament_round = 0
+        self.tournament_round = 0  # retained for compatibility with older save/report code
         self.tournament_wins = 0
         self.tournament_losses = 0
         self.tournament_completed = False
         self.tournament_result = ""
+        self.tournament_kind = "champions"
+        self.tournament_selected_team = ""
+        self.tournament_current_opponent = ""
+        self.tournament_last_opponent = ""
+        self.tournament_champion = ""
+        self.tournament_round_index = 0
+        self.tournament_player_index = 0
+        self.tournament_current_match_index = 0
+        self.tournament_rounds = []       # participants in each stage
+        self.tournament_results = []      # winner for each match in each stage
+        self.tournament_team_page = 0
+        self.tournament_team_rects = []
+        self.tournament_action_rect = pygame.Rect(W // 2 - 180, H - 72, 360, 48)
+        self.tournament_resume_rect = pygame.Rect(W // 2 - 180, H - 76, 360, 48)
+        self.play_menu_rects = []
+        self.manage_menu_rects = []
+        self.tournament_type_rects = []
+        self.hub_return_state = "menu"
         self.training_duration = 90 * 60.0
         self.training_goals = 0
         self.training_targets = [0, 0, 0]
@@ -7470,6 +7516,11 @@ class Game:
     def return_to_menu(self):
         self.net.close()
         self.mode = None
+        self.tournament_active = False
+        self.tournament_completed = False
+        self.tournament_selected_team = ""
+        self.tournament_current_opponent = ""
+        self.tournament_last_opponent = ""
         self.state = "menu"
         self.particles.clear()
         self.fade = 255.0
@@ -7478,6 +7529,12 @@ class Game:
     def side_name(self, n):
         if self.mode == "training":
             return "PLAYER" if n == 1 else "KEEPER"
+        if (self.mode == "bot" and self.tournament_kind and
+                (self.tournament_active or self.tournament_completed) and self.tournament_selected_team):
+            opponent = (self.tournament_last_opponent if self.state == "finished"
+                        else self.tournament_current_opponent)
+            return (self.tournament_selected_team if n == 1 else
+                    (opponent or "OPPONENT"))[:14].upper()
         if self.mode in ("host", "client"):
             nm = self.lobby_names[n - 1] or ("BLUE", "RED")[n - 1]
             return nm.upper()[:10]
@@ -8311,6 +8368,14 @@ class Game:
                 continue
             if st == "menu":
                 self.events_menu(event)
+            elif st in ("play_menu", "training_menu", "manage_menu", "career"):
+                self.events_hub_page(event)
+            elif st == "tournaments":
+                self.events_tournaments(event)
+            elif st == "tournament_setup":
+                self.events_tournament_setup(event)
+            elif st == "tournament_bracket":
+                self.events_tournament_bracket(event)
             elif st == "online_menu":
                 self.events_online_menu(event)
             elif st == "join":
@@ -8334,13 +8399,19 @@ class Game:
         """Handle the persistent top-left back control on secondary screens."""
         state = self.state
         self.sound.play("click")
-        if state == "online_menu":
+        if state in ("play_menu", "training_menu", "career", "manage_menu", "tournaments"):
+            self.state = "menu"
+        elif state == "tournament_setup":
+            self.state = "tournaments"
+        elif state == "tournament_bracket":
+            self.state = "tournaments"
+        elif state == "online_menu":
             self.return_to_menu()
         elif state in ("join", "lobby"):
             # Closes the connection cleanly and returns to the online menu.
             self.leave_party()
         elif state in ("settings", "customize", "stadiums"):
-            self.state = "menu"
+            self.state = getattr(self, "hub_return_state", "menu")
         elif state == "upgrades":
             target = getattr(self, "upgrades_return_state", "menu")
             self.state = target if target in MENU_STATES else "menu"
@@ -8464,82 +8535,614 @@ class Game:
         pygame.draw.line(screen, WHITE, (cx - 7, cy), (cx + 1, cy + 8), 3)
 
     def menu_choose(self, i):
-        if i == 0:
-            self.start_match("pvp")
-        elif i == 1:
-            self.start_match("bot")
-        elif i == 2:
-            self.open_online_menu()
-        elif i == 3:
-            self.start_penalty_shootout(standalone=True)
-        elif i == 4:
-            self.start_match("squad")
-        elif i == 5:
-            self.tournament_active = True
-            self.tournament_round = 1
-            self.tournament_wins = 0
-            self.tournament_losses = 0
-            self.tournament_completed = False
-            self.tournament_result = ""
-            self.start_match("bot")
-        elif i == 6:
+        """Open a focused category page instead of placing every mode on Home."""
+        routes = ("play_menu", "tournaments", "training_menu", "online_menu", "career", "manage_menu")
+        if 0 <= i < len(routes):
+            self.state = routes[i]
+            self.menu_selection = 0
+            self.sound.play("menuok")
+
+    def _page_header(self, title, subtitle):
+        self.draw_menu_bg()
+        draw_text(screen, self.tiny_font, "HYPER SOCCER  /  GAME HUB",
+                  (145, 184, 198), (W // 2, 28), shadow=False)
+        draw_text(screen, self.big_font, title, WHITE, (W // 2, 70))
+        draw_text(screen, self.small_font, subtitle, (167, 194, 211),
+                  (W // 2, 119), shadow=False)
+
+    def _hub_card(self, rect, title, subtitle, index=0, selected=False, accent=None):
+        accents = ((78, 207, 255), (255, 184, 91), (181, 145, 255),
+                   (103, 230, 183), (255, 126, 151), (130, 190, 255))
+        col = accent or accents[index % len(accents)]
+        hover = rect.collidepoint(pygame.mouse.get_pos())
+        active = selected or hover
+        pygame.draw.rect(screen, (1, 6, 14), rect.move(0, 6), border_radius=18)
+        pygame.draw.rect(screen, (20, 43, 62) if active else (10, 24, 39),
+                         rect, border_radius=18)
+        pygame.draw.rect(screen, col if active else (55, 83, 103), rect,
+                         2 if active else 1, border_radius=18)
+        pygame.draw.rect(screen, col, (rect.left + 13, rect.top + 15, 5, rect.h - 30),
+                         border_radius=3)
+        badge = pygame.Rect(rect.left + 30, rect.top + 22, 48, 48)
+        pygame.draw.rect(screen, (4, 15, 27), badge, border_radius=12)
+        pygame.draw.rect(screen, col, badge, 1, border_radius=12)
+        draw_text(screen, self.small_font, f"{index + 1:02d}", col, badge.center, shadow=False)
+        draw_text(screen, self.menu_font, title, WHITE,
+                  (rect.left + 98, rect.top + 38), anchor="midleft", shadow=False)
+        draw_text(screen, self.small_font, subtitle, (174, 197, 211),
+                  (rect.left + 98, rect.top + 78), anchor="midleft", shadow=False)
+        cx, cy = rect.right - 28, rect.centery
+        pygame.draw.line(screen, col if active else (119, 149, 169),
+                         (cx - 5, cy - 8), (cx + 3, cy), 2)
+        pygame.draw.line(screen, col if active else (119, 149, 169),
+                         (cx + 3, cy), (cx - 5, cy + 8), 2)
+
+    def _page_card_rects(self, count, columns=2, top=190, card_h=122, side_margin=110, gap_x=28, gap_y=24):
+        card_w = (W - side_margin * 2 - gap_x * (columns - 1)) // columns
+        return [pygame.Rect(side_margin + col * (card_w + gap_x),
+                            top + row * (card_h + gap_y), card_w, card_h)
+                for row in range((count + columns - 1) // columns)
+                for col in range(columns)][:count]
+
+    def _draw_action_button(self, rect, label, accent=(106, 220, 255), selected=False):
+        hover = rect.collidepoint(pygame.mouse.get_pos())
+        active = hover or selected
+        pygame.draw.rect(screen, (2, 8, 16), rect.move(0, 5), border_radius=13)
+        pygame.draw.rect(screen, (23, 48, 66) if active else (12, 28, 43),
+                         rect, border_radius=13)
+        pygame.draw.rect(screen, accent if active else (65, 100, 121), rect,
+                         2 if active else 1, border_radius=13)
+        draw_text(screen, self.small_font, label, accent if active else WHITE,
+                  rect.center, shadow=False)
+
+    def draw_play_menu(self):
+        self._page_header("PLAY NOW", "Choose how you want to take the pitch.")
+        rects = self._page_card_rects(4, 2, top=190, card_h=125, side_margin=120, gap_x=28, gap_y=28)
+        self.play_menu_rects = rects
+        cards = (("LOCAL 1 V 1", "Play against a friend on this device"),
+                 ("1 V BOT", "Challenge the computer goalkeeper and team"),
+                 ("2V2 SQUAD", "You and an AI teammate against a rival duo"),
+                 ("PENALTY SHOOTOUT", "Take turns and decide it from the spot"))
+        for i, (rect, (name, desc)) in enumerate(zip(rects, cards)):
+            self._hub_card(rect, name, desc, i, selected=(i == getattr(self, "play_menu_selection", 0)))
+        draw_text(screen, self.tiny_font, "ONLINE MATCHES HAVE THEIR OWN CATEGORY ON THE HOME SCREEN",
+                  (142, 170, 188), (W // 2, H - 34), shadow=False)
+
+    def draw_training_menu(self):
+        self._page_header("TRAINING ARENA", "Practice your finishing and build your personal best.")
+        panel = pygame.Rect(W // 2 - 360, 175, 720, 300)
+        pygame.draw.rect(screen, (3, 11, 22), panel.move(0, 6), border_radius=22)
+        pygame.draw.rect(screen, (15, 34, 51), panel, border_radius=22)
+        pygame.draw.rect(screen, (88, 197, 235), panel, 2, border_radius=22)
+        draw_text(screen, self.big_font, "SHOOTING DRILLS", WHITE, (panel.centerx, panel.top + 66))
+        draw_text(screen, self.small_font, "Hit the three target zones, beat the keeper and improve your score.",
+                  (178, 202, 216), (panel.centerx, panel.top + 120), shadow=False)
+        draw_text(screen, self.font, f"PERSONAL BEST  {self.profile.get('training_best', 0)} TARGETS",
+                  GOLD, (panel.centerx, panel.top + 174), shadow=False)
+        self.training_start_rect = pygame.Rect(W // 2 - 170, panel.bottom - 70, 340, 50)
+        self._draw_action_button(self.training_start_rect, "START TRAINING  →", (106, 230, 180))
+        draw_text(screen, self.tiny_font, "PRACTICE IS SOLO — NO MATCH TIMER PRESSURE",
+                  (142, 170, 188), (W // 2, H - 38), shadow=False)
+
+    def draw_manage_menu(self):
+        self._page_header("GAME HUB", "Manage your player, upgrades, stadium and game settings.")
+        rects = self._page_card_rects(4, 2, top=190, card_h=125, side_margin=120, gap_x=28, gap_y=28)
+        self.manage_menu_rects = rects
+        cards = (("KIT LAB", "Change your player's look and shape"),
+                 ("UPGRADES", f"Spend coins · {self.profile.get('coins', 0)} available"),
+                 ("STADIUMS", "Choose the arena and match atmosphere"),
+                 ("SETTINGS", "Match length, power-ups and audio"))
+        for i, (rect, (name, desc)) in enumerate(zip(rects, cards)):
+            self._hub_card(rect, name, desc, i)
+
+    def draw_career(self):
+        self._page_header("CAREER & REWARDS", "Your progress, achievements and player development.")
+        items = (("LEVEL", str(self.profile.get("level", 1)), (195, 155, 255)),
+                 ("EXPERIENCE", f"{self.profile.get('xp', 0)} XP", (98, 205, 255)),
+                 ("WINS", str(self.profile.get("wins", 0)), (112, 232, 175)),
+                 ("GOALS", str(self.profile.get("total_goals", 0)), GOLD),
+                 ("MATCHES", str(self.profile.get("matches", 0)), (255, 144, 126)),
+                 ("COINS", str(self.profile.get("coins", 0)), (255, 207, 91)))
+        gap = 14
+        card_w = (W - 180 - 2 * gap) // 3
+        for i, (label, value, accent) in enumerate(items):
+            col, row = i % 3, i // 3
+            rect = pygame.Rect(90 + col * (card_w + gap), 190 + row * 120, card_w, 96)
+            pygame.draw.rect(screen, (8, 22, 36), rect, border_radius=16)
+            pygame.draw.rect(screen, accent, rect, 1, border_radius=16)
+            draw_text(screen, self.tiny_font, label, (162, 185, 201),
+                      (rect.centerx, rect.top + 26), shadow=False)
+            draw_text(screen, self.big_font, value, accent, (rect.centerx, rect.top + 65))
+        self.career_upgrades_rect = pygame.Rect(W // 2 - 170, 458, 340, 50)
+        self._draw_action_button(self.career_upgrades_rect, "OPEN PLAYER UPGRADES  →", GOLD)
+        draw_text(screen, self.tiny_font,
+                  f"TRAINING RUNS  {self.profile.get('training_runs', 0)}  ·  BEST DRILL  {self.profile.get('training_best', 0)}",
+                  (163, 187, 202), (W // 2, 540), shadow=False)
+
+    def draw_tournaments(self):
+        self._page_header("TOURNAMENTS", "Choose a competition. Every tournament starts at the Round of 16.")
+        rects = self._page_card_rects(2, 2, top=205, card_h=245, side_margin=105, gap_x=34, gap_y=20)
+        self.tournament_type_rects = rects
+        cards = (("CHAMPIONS LEAGUE", "Choose any club from the team list.\n15 rivals are drawn into the bracket.", (255, 194, 83)),
+                 ("WORLD CUP", "Choose any country.\n15 national teams join your knockout draw.", (93, 202, 255)))
+        for i, (rect, (name, desc, accent)) in enumerate(zip(rects, cards)):
+            hover = rect.collidepoint(pygame.mouse.get_pos())
+            pygame.draw.rect(screen, (3, 10, 19), rect.move(0, 7), border_radius=22)
+            pygame.draw.rect(screen, (18, 38, 56) if hover else (10, 25, 42), rect, border_radius=22)
+            pygame.draw.rect(screen, accent if hover else (66, 98, 117), rect, 2 if hover else 1, border_radius=22)
+            pygame.draw.circle(screen, (*accent, 30), (rect.centerx, rect.top + 67), 38)
+            pygame.draw.circle(screen, accent, (rect.centerx, rect.top + 67), 28, 2)
+            draw_text(screen, self.font, "CL" if i == 0 else "WC", accent,
+                      (rect.centerx, rect.top + 67), shadow=False)
+            draw_text(screen, self.menu_font, name, WHITE, (rect.centerx, rect.top + 126), shadow=False)
+            for line_i, line in enumerate(desc.split("\n")):
+                draw_text(screen, self.small_font, line, (177, 198, 211),
+                          (rect.centerx, rect.top + 168 + line_i * 26), shadow=False)
+            draw_text(screen, self.tiny_font, "CHOOSE YOUR TEAM  →", accent,
+                      (rect.centerx, rect.bottom - 24), shadow=False)
+        if self.tournament_active:
+            self.tournament_resume_rect = pygame.Rect(W // 2 - 190, H - 72, 380, 46)
+            self._draw_action_button(self.tournament_resume_rect, "RESUME TOURNAMENT  →", (111, 231, 180))
+        else:
+            draw_text(screen, self.tiny_font, "16 TEAMS  ·  ROUND OF 16  ·  QUARTER-FINAL  ·  SEMI-FINAL  ·  FINAL",
+                      (143, 175, 194), (W // 2, H - 32), shadow=False)
+
+    def _team_select_rects(self):
+        margin, gap_x, gap_y = 58, 14, 12
+        cols, rows, top, card_h = 4, 4, 168, 62
+        card_w = (W - 2 * margin - gap_x * (cols - 1)) // cols
+        return [pygame.Rect(margin + col * (card_w + gap_x),
+                            top + row * (card_h + gap_y), card_w, card_h)
+                for row in range(rows) for col in range(cols)]
+
+    def _tournament_catalog(self):
+        return CHAMPIONS_LEAGUE_TEAMS if self.tournament_kind == "champions" else WORLD_CUP_COUNTRIES
+
+    def draw_tournament_setup(self):
+        title = "SELECT YOUR CLUB" if self.tournament_kind == "champions" else "SELECT YOUR COUNTRY"
+        self._page_header(title, "Choose your team. The other 15 places are filled with randomly drawn opponents.")
+        catalog = self._tournament_catalog()
+        rects = self._team_select_rects()
+        self.tournament_team_rects = rects
+        page_start = self.tournament_team_page * 16
+        for i, rect in enumerate(rects):
+            team_i = page_start + i
+            if team_i >= len(catalog):
+                continue
+            team = catalog[team_i]
+            hover = rect.collidepoint(pygame.mouse.get_pos())
+            accent = (255, 194, 83) if self.tournament_kind == "champions" else (87, 198, 255)
+            pygame.draw.rect(screen, (4, 13, 24), rect.move(0, 4), border_radius=12)
+            pygame.draw.rect(screen, (21, 43, 60) if hover else (12, 29, 45), rect, border_radius=12)
+            pygame.draw.rect(screen, accent if hover else (63, 93, 112), rect,
+                             2 if hover else 1, border_radius=12)
+            short = "".join(part[0] for part in team.split()[:3]).upper()[:3]
+            badge = pygame.Rect(rect.left + 10, rect.top + 10, 42, rect.h - 20)
+            pygame.draw.rect(screen, (3, 13, 24), badge, border_radius=8)
+            pygame.draw.rect(screen, accent, badge, 1, border_radius=8)
+            draw_text(screen, self.tiny_font, short, accent, badge.center, shadow=False)
+            draw_text(screen, self.small_font, team, WHITE,
+                      (badge.right + 12, rect.centery), anchor="midleft", shadow=False)
+        page_rect = pygame.Rect(W // 2 - 155, 505, 310, 44)
+        page_label = "NEXT TEAMS  →" if self.tournament_team_page == 0 else "←  PREVIOUS TEAMS"
+        self._draw_action_button(page_rect, page_label, (125, 206, 255))
+        self.tournament_page_rect = page_rect
+        draw_text(screen, self.tiny_font, f"PAGE {self.tournament_team_page + 1} / 2  ·  {len(catalog)} TEAMS AVAILABLE",
+                  (147, 175, 192), (W // 2, 566), shadow=False)
+
+    def _tournament_round_name(self, index=None):
+        ix = self.tournament_round_index if index is None else index
+        return TOURNAMENT_ROUND_NAMES[max(0, min(3, ix))]
+
+    def start_tournament(self, kind, selected_team):
+        catalog = list(CHAMPIONS_LEAGUE_TEAMS if kind == "champions" else WORLD_CUP_COUNTRIES)
+        if selected_team not in catalog:
+            return
+        opponents = random.sample([name for name in catalog if name != selected_team], 15)
+        entrants = opponents + [selected_team]
+        random.shuffle(entrants)
+        self.tournament_kind = kind
+        self.tournament_selected_team = selected_team
+        self.tournament_current_opponent = ""
+        self.tournament_last_opponent = ""
+        self.tournament_champion = ""
+        self.tournament_round_index = 0
+        self.tournament_round = 1
+        self.tournament_rounds = [entrants]
+        self.tournament_results = []
+        self.tournament_player_index = entrants.index(selected_team)
+        self.tournament_current_match_index = self.tournament_player_index // 2
+        self.tournament_wins = 0
+        self.tournament_losses = 0
+        self.tournament_active = True
+        self.tournament_completed = False
+        self.tournament_result = ""
+        self._prepare_tournament_round()
+        self.state = "tournament_bracket"
+        self.sound.play("menuok")
+
+    def _prepare_tournament_round(self):
+        round_i = self.tournament_round_index
+        participants = self.tournament_rounds[round_i]
+        match_count = len(participants) // 2
+        player_match = self.tournament_player_index // 2
+        winners = [None] * match_count
+        for match_i in range(match_count):
+            if match_i == player_match:
+                continue
+            a, b = participants[match_i * 2:match_i * 2 + 2]
+            winners[match_i] = random.choice((a, b))
+        if len(self.tournament_results) > round_i:
+            self.tournament_results[round_i] = winners
+        else:
+            self.tournament_results.append(winners)
+        self.tournament_current_match_index = player_match
+        self.tournament_current_opponent = participants[self.tournament_player_index ^ 1]
+        self.tournament_last_opponent = self.tournament_current_opponent
+        self.tournament_round = round_i + 1
+
+    def _simulate_tournament_to_champion(self, next_round):
+        participants = list(next_round)
+        while len(participants) > 1:
+            winners = [random.choice(participants[i:i + 2]) for i in range(0, len(participants), 2)]
+            self.tournament_rounds.append(participants)
+            self.tournament_results.append(winners)
+            participants = winners
+        self.tournament_champion = participants[0] if participants else ""
+
+    def _resolve_tournament_match(self):
+        if not self.tournament_active or self.mode != "bot":
+            return
+        round_i = self.tournament_round_index
+        match_i = self.tournament_current_match_index
+        self.tournament_last_opponent = self.tournament_current_opponent
+        won = (self.blue_score > self.red_score or
+               (self.blue_score == self.red_score and self.penalty_winner == 0))
+        winner = self.tournament_selected_team if won else self.tournament_current_opponent
+        self.tournament_results[round_i][match_i] = winner
+        if won:
+            self.tournament_wins += 1
+            if round_i >= 3:
+                self.tournament_active = False
+                self.tournament_completed = True
+                self.tournament_champion = self.tournament_selected_team
+                self.tournament_result = f"{self.tournament_selected_team.upper()} ARE CHAMPIONS!"
+                self.profile["coins"] = int(self.profile.get("coins", 0)) + 250
+                self.profile["xp"] = int(self.profile.get("xp", 0)) + 250
+                self.profile["level"] = 1 + self.profile["xp"] // 250
+                self.last_match_reward = "TOURNAMENT CHAMPION BONUS: +250 COINS"
+                self.save_profile()
+            else:
+                winners = list(self.tournament_results[round_i])
+                next_round = self.tournament_round_index + 1
+                self.tournament_rounds.append(winners)
+                self.tournament_round_index = next_round
+                self.tournament_player_index = match_i
+                self._prepare_tournament_round()
+                self.tournament_result = f"ADVANCED TO {self._tournament_round_name()}"
+        else:
+            self.tournament_losses += 1
             self.tournament_active = False
-            self.tournament_completed = False
-            self.tournament_result = ""
-            self.start_match("training")
+            self.tournament_completed = True
+            self.tournament_result = f"ELIMINATED IN {self._tournament_round_name(round_i)}"
+            current_winners = list(self.tournament_results[round_i])
+            remaining = [winner_name if winner_name is not None else self.tournament_current_opponent
+                         for winner_name in current_winners]
+            self._simulate_tournament_to_champion(remaining)
+            self.tournament_result += f"  ·  {self.tournament_champion.upper()} WIN THE CUP"
+
+    def _draw_bracket_node(self, x, cy, text, accent, width=104, highlight=False):
+        rect = pygame.Rect(int(x), int(cy - 17), width, 34)
+        pygame.draw.rect(screen, (2, 9, 17), rect.move(0, 3), border_radius=8)
+        pygame.draw.rect(screen, (22, 43, 59) if highlight else (10, 25, 39),
+                         rect, border_radius=8)
+        pygame.draw.rect(screen, accent if highlight else (65, 94, 111), rect,
+                         2 if highlight else 1, border_radius=8)
+        label = (text or "PENDING")[:13].upper()
+        draw_text(screen, self.tiny_font, label,
+                  accent if highlight else (222, 234, 240), rect.center, shadow=False)
+        return rect
+
+    def draw_tournament_bracket(self):
+        self.draw_menu_bg()
+        accent = (255, 194, 83) if self.tournament_kind == "champions" else (91, 203, 255)
+        title = "CHAMPIONS LEAGUE" if self.tournament_kind == "champions" else "WORLD CUP"
+        draw_text(screen, self.tiny_font, f"HYPER SOCCER  /  {title}",
+                  (154, 183, 199), (W // 2, 20), shadow=False)
+        draw_text(screen, self.big_font, "TOURNAMENT BRACKET", WHITE, (W // 2, 58))
+        participants = self.tournament_rounds[0] if self.tournament_rounds else []
+        y0, row_gap, card_h = 151, 49, 32
+        left_card_x, right_card_x = 15, W - 183
+        card_w = 168
+        left_r16_x, right_r16_x = 195, W - 299
+        left_qf_x, right_qf_x = 313, W - 417
+        left_sf_x, right_sf_x = 430, W - 534
+        node_h = 34
+        stage_labels = (
+            (left_card_x + card_w // 2, "ROUND OF 16"),
+            (left_r16_x + 52, "R16 WINNERS"),
+            (left_qf_x + 52, "QUARTERS"),
+            (left_sf_x + 52, "SEMI"),
+            (W // 2, "FINAL"),
+            (right_sf_x + 52, "SEMI"),
+            (right_qf_x + 52, "QUARTERS"),
+            (right_r16_x + 52, "R16 WINNERS"),
+            (right_card_x + card_w // 2, "ROUND OF 16"),
+        )
+        for label_x, label_text in stage_labels:
+            draw_text(screen, self.tiny_font, label_text, (135, 164, 181),
+                      (label_x, 130), shadow=False)
+        r16_centres_left = [y0 + row_gap * (i * 2 + 0.5) for i in range(4)]
+        r16_centres_right = [y0 + row_gap * (i * 2 + 0.5) for i in range(4)]
+
+        # Round-of-16 entrants on each side.
+        for side in range(2):
+            for local_i in range(8):
+                idx = local_i if side == 0 else local_i + 8
+                if idx >= len(participants):
+                    continue
+                team = participants[idx]
+                x = left_card_x if side == 0 else right_card_x
+                y = int(y0 + local_i * row_gap)
+                rect = pygame.Rect(x, y, card_w, card_h)
+                is_user = team == self.tournament_selected_team
+                pygame.draw.rect(screen, (4, 14, 25), rect.move(0, 3), border_radius=8)
+                pygame.draw.rect(screen, (34, 46, 52) if is_user else (12, 28, 42),
+                                 rect, border_radius=8)
+                pygame.draw.rect(screen, accent if is_user else (62, 89, 105), rect,
+                                 2 if is_user else 1, border_radius=8)
+                draw_text(screen, self.tiny_font, team[:19].upper(),
+                          accent if is_user else (224, 235, 241), rect.center, shadow=False)
+
+        # Knockout connections: team rows -> R16 results -> QF -> SF -> final.
+        results0 = self.tournament_results[0] if len(self.tournament_results) > 0 else [None] * 8
+        r16_node_rects = []
+        for match_i in range(8):
+            side_left = match_i < 4
+            local_match = match_i if side_left else match_i - 4
+            x = left_r16_x if side_left else right_r16_x
+            card_x = left_card_x if side_left else right_card_x
+            card_edge = card_x + card_w if side_left else card_x
+            cy = r16_centres_left[local_match]
+            y_a, y_b = y0 + local_match * 2 * row_gap + card_h // 2, y0 + (local_match * 2 + 1) * row_gap + card_h // 2
+            mid_x = (card_edge + (x if side_left else x + 104)) // 2
+            line_col = (77, 126, 151)
+            if side_left:
+                pygame.draw.line(screen, line_col, (card_edge, y_a), (mid_x, y_a), 1)
+                pygame.draw.line(screen, line_col, (card_edge, y_b), (mid_x, y_b), 1)
+                pygame.draw.line(screen, line_col, (mid_x, y_a), (mid_x, y_b), 1)
+                pygame.draw.line(screen, line_col, (mid_x, cy), (x, cy), 1)
+            else:
+                right_edge = x + 104
+                pygame.draw.line(screen, line_col, (right_edge, cy), (mid_x, cy), 1)
+                pygame.draw.line(screen, line_col, (mid_x, y_a), (mid_x, y_b), 1)
+                pygame.draw.line(screen, line_col, (mid_x, y_a), (card_edge, y_a), 1)
+                pygame.draw.line(screen, line_col, (mid_x, y_b), (card_edge, y_b), 1)
+            winner_name = results0[match_i] if match_i < len(results0) else None
+            rect = self._draw_bracket_node(x, cy, winner_name or "YOU PLAY" if match_i == self.tournament_current_match_index and self.tournament_round_index == 0 and self.tournament_active else winner_name,
+                                           accent, highlight=(match_i == self.tournament_current_match_index and self.tournament_round_index == 0 and self.tournament_active))
+            r16_node_rects.append(rect)
+
+        qf_centres_left = [sum(r16_centres_left[i:i + 2]) / 2 for i in (0, 2)]
+        qf_centres_right = [sum(r16_centres_right[i:i + 2]) / 2 for i in (0, 2)]
+        results1 = self.tournament_results[1] if len(self.tournament_results) > 1 else [None] * 4
+        qf_node_rects = []
+        for match_i in range(4):
+            side_left = match_i < 2
+            local_i = match_i if side_left else match_i - 2
+            cy = qf_centres_left[local_i] if side_left else qf_centres_right[local_i]
+            x = left_qf_x if side_left else right_qf_x
+            source_ids = (local_i * 2, local_i * 2 + 1) if side_left else (4 + local_i * 2, 5 + local_i * 2)
+            source_centres = [r16_centres_left[j] for j in source_ids] if side_left else [r16_centres_right[j - 4] for j in source_ids]
+            source_x = left_r16_x + 104 if side_left else right_r16_x
+            line_col = (77, 126, 151)
+            if side_left:
+                mid_x = (source_x + x) // 2
+                for yy in source_centres:
+                    pygame.draw.line(screen, line_col, (source_x, yy), (mid_x, yy), 1)
+                pygame.draw.line(screen, line_col, (mid_x, source_centres[0]), (mid_x, source_centres[1]), 1)
+                pygame.draw.line(screen, line_col, (mid_x, cy), (x, cy), 1)
+            else:
+                mid_x = (x + source_x) // 2
+                for yy in source_centres:
+                    pygame.draw.line(screen, line_col, (mid_x, yy), (source_x, yy), 1)
+                pygame.draw.line(screen, line_col, (mid_x, source_centres[0]), (mid_x, source_centres[1]), 1)
+                pygame.draw.line(screen, line_col, (x + 104, cy), (mid_x, cy), 1)
+            name = results1[match_i] if match_i < len(results1) else None
+            current_match = (self.tournament_active and self.tournament_round_index == 1
+                             and match_i == self.tournament_current_match_index)
+            qf_node_rects.append(self._draw_bracket_node(x, cy, name or ("YOU PLAY" if current_match else None), accent,
+                highlight=current_match))
+
+        sf_centres = [sum(qf_centres_left) / 2, sum(qf_centres_right) / 2]
+        results2 = self.tournament_results[2] if len(self.tournament_results) > 2 else [None] * 2
+        sf_node_rects = []
+        for match_i in range(2):
+            x = left_sf_x if match_i == 0 else right_sf_x
+            cy = sf_centres[match_i]
+            if match_i == 0:
+                source_x = left_qf_x + 104
+                mid_x = (source_x + x) // 2
+                for yy in qf_centres_left:
+                    pygame.draw.line(screen, (77, 126, 151), (source_x, yy), (mid_x, yy), 1)
+                pygame.draw.line(screen, (77, 126, 151), (mid_x, qf_centres_left[0]), (mid_x, qf_centres_left[1]), 1)
+                pygame.draw.line(screen, (77, 126, 151), (mid_x, cy), (x, cy), 1)
+            else:
+                source_x = right_qf_x
+                mid_x = (source_x + x + 104) // 2
+                for yy in qf_centres_right:
+                    pygame.draw.line(screen, (77, 126, 151), (mid_x, yy), (source_x, yy), 1)
+                pygame.draw.line(screen, (77, 126, 151), (mid_x, qf_centres_right[0]), (mid_x, qf_centres_right[1]), 1)
+                pygame.draw.line(screen, (77, 126, 151), (x + 104, cy), (mid_x, cy), 1)
+            name = results2[match_i] if match_i < len(results2) else None
+            current_match = (self.tournament_active and self.tournament_round_index == 2
+                             and match_i == self.tournament_current_match_index)
+            sf_node_rects.append(self._draw_bracket_node(x, cy, name or ("YOU PLAY" if current_match else None), accent,
+                highlight=current_match))
+
+        # The final is the centrepiece of the diagram.
+        final_y = (sf_centres[0] + sf_centres[1]) / 2
+        final_results = self.tournament_results[3] if len(self.tournament_results) > 3 else [None]
+        final_name = final_results[0] if final_results else None
+        if self.tournament_active and self.tournament_round_index == 3:
+            final_name = final_name or "YOU PLAY"
+        final_x = W // 2 - 48
+        pygame.draw.line(screen, (77, 126, 151), (left_sf_x + 104, sf_centres[0]), (final_x, final_y), 2)
+        pygame.draw.line(screen, (77, 126, 151), (right_sf_x, sf_centres[1]), (final_x + 96, final_y), 2)
+        final_rect = pygame.Rect(final_x, int(final_y - 23), 96, 46)
+        pygame.draw.rect(screen, (4, 12, 22), final_rect.move(0, 4), border_radius=10)
+        pygame.draw.rect(screen, (32, 42, 50), final_rect, border_radius=10)
+        pygame.draw.rect(screen, GOLD if self.tournament_completed else accent,
+                         final_rect, 2, border_radius=10)
+        draw_text(screen, self.tiny_font, (final_name or ("CHAMPION" if self.tournament_completed else "FINAL"))[:15].upper(),
+                  GOLD if self.tournament_completed else WHITE, final_rect.center, shadow=False)
+
+        round_label = "TOURNAMENT COMPLETE" if self.tournament_completed else self._tournament_round_name()
+        if self.tournament_completed:
+            detail = self.tournament_result[:68]
+        else:
+            detail = f"YOUR TEAM  {self.tournament_selected_team.upper()}     VS     {self.tournament_current_opponent.upper()}"
+        draw_text(screen, self.small_font, f"{round_label}  ·  {detail}",
+                  GOLD if self.tournament_completed else (207, 222, 232),
+                  (W // 2, H - 105), shadow=False)
+        action_label = "BACK TO TOURNAMENTS" if self.tournament_completed else f"PLAY {self._tournament_round_name()}  →"
+        self.tournament_action_rect = pygame.Rect(W // 2 - 178, H - 76, 356, 48)
+        self._draw_action_button(self.tournament_action_rect, action_label,
+                                 GOLD if self.tournament_completed else (108, 229, 179))
+        draw_text(screen, self.tiny_font, "SIMULATED MATCHES ADVANCE RANDOMLY AROUND THE BRACKET",
+                  (139, 166, 184), (W // 2, H - 17), shadow=False)
 
     def events_menu(self, event):
         if event.type == pygame.MOUSEMOTION:
-            for i, r in enumerate(self.menu_rects):
-                if r.collidepoint(event.pos):
+            for i, rect in enumerate(self.menu_rects):
+                if rect.collidepoint(event.pos):
                     self.menu_selection = i
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.home_fullscreen_button.collidepoint(event.pos):
                 if not WEB_BUILD:
                     set_desktop_fullscreen(not DISPLAY_FULLSCREEN)
                 return
-            for i, r in enumerate(self.menu_rects):
-                if r.collidepoint(event.pos):
+            for i, rect in enumerate(self.menu_rects):
+                if rect.collidepoint(event.pos):
                     self.menu_choose(i)
-            if self.settings_rect.collidepoint(event.pos):
-                self.open_settings()
-            if self.customize_rect.collidepoint(event.pos):
-                self.open_customize()
-            if self.upgrade_rect.collidepoint(event.pos):
-                self.open_upgrades("menu")
-            if self.stadium_select_rect.collidepoint(event.pos):
-                self.state = "stadiums"
-                self.sound.play("click")
+                    return
         elif event.type == pygame.KEYDOWN:
             k = event.key
             if k == pygame.K_n:
                 self.toggle_sound()
-            elif k == pygame.K_c:
-                self.open_customize()
-            elif k == pygame.K_u:
-                self.open_upgrades("menu")
-            elif k in (pygame.K_4, pygame.K_KP4):
-                self.menu_choose(3)
-            elif k in (pygame.K_5, pygame.K_KP5):
-                self.menu_choose(4)
-            elif k in (pygame.K_7, pygame.K_KP7):
-                self.menu_choose(6)
-            elif k in (pygame.K_o,):
-                self.open_settings()
             elif k in (pygame.K_1, pygame.K_KP1):
                 self.menu_choose(0)
             elif k in (pygame.K_2, pygame.K_KP2):
                 self.menu_choose(1)
             elif k in (pygame.K_3, pygame.K_KP3):
                 self.menu_choose(2)
-            elif k in (pygame.K_UP, pygame.K_w):
-                self.menu_selection = max(0, self.menu_selection - 1)
+            elif k in (pygame.K_4, pygame.K_KP4):
+                self.menu_choose(3)
+            elif k in (pygame.K_5, pygame.K_KP5):
+                self.menu_choose(4)
+            elif k in (pygame.K_6, pygame.K_KP6):
+                self.menu_choose(5)
+            elif k in (pygame.K_UP, pygame.K_w, pygame.K_LEFT, pygame.K_a):
+                self.menu_selection = (self.menu_selection - 1) % len(self.menu_rects)
                 self.sound.play("click")
-            elif k in (pygame.K_DOWN, pygame.K_s):
-                self.menu_selection = min(6, self.menu_selection + 1)
+            elif k in (pygame.K_DOWN, pygame.K_s, pygame.K_RIGHT, pygame.K_d):
+                self.menu_selection = (self.menu_selection + 1) % len(self.menu_rects)
                 self.sound.play("click")
             elif k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                 self.menu_choose(self.menu_selection)
+
+    def events_hub_page(self, event):
+        if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self.navigate_back()
+            return
+        if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+            return
+        if self.state == "play_menu":
+            rects = self._page_card_rects(4, 2, top=190, card_h=125, side_margin=120, gap_x=28, gap_y=28)
+            for i, rect in enumerate(rects):
+                if rect.collidepoint(event.pos):
+                    if i == 0:
+                        self.start_match("pvp")
+                    elif i == 1:
+                        self.start_match("bot")
+                    elif i == 2:
+                        self.start_match("squad")
+                    else:
+                        self.start_penalty_shootout(standalone=True)
+                    return
+        elif self.state == "training_menu":
+            rect = getattr(self, "training_start_rect", pygame.Rect(0, 0, 0, 0))
+            if rect.collidepoint(event.pos):
+                self.tournament_active = False
+                self.tournament_completed = False
+                self.start_match("training")
+                return
+        elif self.state == "manage_menu":
+            rects = self._page_card_rects(4, 2, top=190, card_h=125, side_margin=120, gap_x=28, gap_y=28)
+            for i, rect in enumerate(rects):
+                if rect.collidepoint(event.pos):
+                    if i == 0:
+                        self.hub_return_state = "manage_menu"
+                        self.open_customize()
+                    elif i == 1:
+                        self.open_upgrades("manage_menu")
+                    elif i == 2:
+                        self.hub_return_state = "manage_menu"
+                        self.state = "stadiums"
+                    else:
+                        self.hub_return_state = "manage_menu"
+                        self.open_settings()
+                    return
+        elif self.state == "career":
+            rect = getattr(self, "career_upgrades_rect", pygame.Rect(0, 0, 0, 0))
+            if rect.collidepoint(event.pos):
+                self.open_upgrades("career")
+
+    def events_tournaments(self, event):
+        if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self.navigate_back()
+            return
+        if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+            return
+        if self.tournament_active and self.tournament_resume_rect.collidepoint(event.pos):
+            self.state = "tournament_bracket"
+            return
+        for i, rect in enumerate(self._page_card_rects(2, 2, top=205, card_h=245, side_margin=105, gap_x=34, gap_y=20)):
+            if rect.collidepoint(event.pos):
+                self.tournament_kind = "champions" if i == 0 else "worldcup"
+                self.tournament_team_page = 0
+                self.state = "tournament_setup"
+                self.sound.play("menuok")
+                return
+
+    def events_tournament_setup(self, event):
+        if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self.state = "tournaments"
+            return
+        if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+            return
+        rects = self._team_select_rects()
+        catalog = self._tournament_catalog()
+        start = self.tournament_team_page * 16
+        for i, rect in enumerate(rects):
+            if rect.collidepoint(event.pos) and start + i < len(catalog):
+                self.start_tournament(self.tournament_kind, catalog[start + i])
+                return
+        page_rect = pygame.Rect(W // 2 - 155, 505, 310, 44)
+        if page_rect.collidepoint(event.pos):
+            self.tournament_team_page = 1 - self.tournament_team_page
+
+    def events_tournament_bracket(self, event):
+        if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self.state = "tournaments"
+            return
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.tournament_action_rect.collidepoint(event.pos):
+                if self.tournament_completed:
+                    self.tournament_active = False
+                    self.state = "tournaments"
+                else:
+                    self.start_match("bot")
 
     # --------------------------------------------------------
     # SETTINGS / HOW TO PLAY
@@ -8552,6 +9155,8 @@ class Game:
                 ("BACKGROUND MUSIC", "Original looping soundtrack  (B toggles anywhere)"))
 
     def open_settings(self):
+        if self.state != "manage_menu":
+            self.hub_return_state = "menu"
         self.state = "settings"
         self.set_sel = 0
         self.sound.play("menuok")
@@ -8618,7 +9223,7 @@ class Game:
         elif event.type == pygame.KEYDOWN:
             k = event.key
             if k in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
-                self.state = "menu"
+                self.state = getattr(self, "hub_return_state", "menu")
             elif k in (pygame.K_UP, pygame.K_w):
                 self.set_sel = (self.set_sel - 1) % n
             elif k in (pygame.K_DOWN, pygame.K_s):
@@ -8904,12 +9509,8 @@ class Game:
                 if self.mode == "host":
                     self.host_start_match()
                 elif self.mode != "client":
-                    if self.tournament_completed:
-                        self.tournament_completed = False
-                        self.tournament_result = ""
-                        self.return_to_menu()
-                    elif self.tournament_active:
-                        self.start_match("bot")
+                    if self.tournament_active or self.tournament_completed:
+                        self.state = "tournament_bracket"
                     else:
                         self.start_match(self.mode)
             elif self.highlight_menu_rect.collidepoint(event.pos):
@@ -8982,12 +9583,8 @@ class Game:
                 return
             if self.state == "finished":
                 if k == pygame.K_SPACE:
-                    if self.tournament_completed:
-                        self.tournament_completed = False
-                        self.tournament_result = ""
-                        self.return_to_menu()
-                    elif self.tournament_active:
-                        self.start_match("bot")
+                    if self.tournament_active or self.tournament_completed:
+                        self.state = "tournament_bracket"
                     else:
                         self.start_match(self.mode)
                 elif k == pygame.K_h:
@@ -9739,22 +10336,7 @@ class Game:
     def finish_match(self):
         self.award_match_rewards()
         if self.tournament_active and self.mode == "bot":
-            if self.blue_score > self.red_score:
-                self.tournament_wins += 1
-            elif self.red_score > self.blue_score:
-                self.tournament_losses += 1
-            self.tournament_round += 1
-            if self.tournament_round > 3:
-                self.tournament_active = False
-                self.tournament_completed = True
-                if self.tournament_wins >= 2:
-                    self.tournament_result = "WORLD CUP CHAMPION!"
-                    self.profile["coins"] += 75
-                    self.last_match_reward = "WORLD CUP CHAMPION BONUS: +75 COINS"
-                else:
-                    self.tournament_result = "WORLD CUP COMPLETE"
-                    self.last_match_reward = "GOOD RUN! TRY THE WORLD CUP AGAIN"
-                self.save_profile()
+            self._resolve_tournament_match()
         self.state = "finished"
         self.powerups = []
         for p in self.match_players():
@@ -9865,6 +10447,8 @@ class Game:
                     # A tie-break ends the match too: show the richer post-match report
                     # after the shootout result has had a moment on screen.
                     self.award_match_rewards()
+                    if self.tournament_active and self.mode == "bot":
+                        self._resolve_tournament_match()
                     self.state = "finished"
                     return
             if random.random() < 0.65 * dt:
@@ -10417,12 +11001,11 @@ class Game:
         t = self.menu_t
         self.draw_menu_bg()
 
-        # Animated match showcase: two kit-clad players keep the title screen alive.
+        # Animated match showcase remains in the background without competing with navigation.
         ground = H - 70
         phase = t * 0.028
         lx, rx = 185, W - 185
         bx = W / 2 + math.sin(phase) * (W / 2 - 245)
-        height = abs(math.cos(phase)) * 155
         for p, px, face in ((self.menu_p1, lx, 1.0), (self.menu_p2, rx, -1.0)):
             p.x = px
             p.y = ground - 15 + math.sin(t * 0.07 + (0 if face > 0 else 1.5)) * 3
@@ -10431,7 +11014,7 @@ class Game:
         self.menu_p1.draw(screen)
         self.menu_p2.draw(screen)
 
-        # Large esports-style masthead.
+        # Esports-style masthead.
         title_plate = pygame.Rect(W // 2 - 360, 24, 720, 124)
         plate = pygame.Surface((title_plate.w, title_plate.h), pygame.SRCALPHA)
         pygame.draw.rect(plate, (3, 10, 22, 218), plate.get_rect(), border_radius=25)
@@ -10441,71 +11024,53 @@ class Game:
         draw_text(screen, self.tiny_font, "THE ARCADE FOOTBALL ARENA",
                   (156, 207, 226), (W // 2, 43), shadow=False)
         words = [("HYPER", (99, 220, 255)), ("SOCCER", (255, 158, 104))]
-        total_w = sum(self.title_font.size(w)[0] for w, _ in words) + 30
+        total_w = sum(self.title_font.size(word)[0] for word, _ in words) + 30
         cx = W // 2 - total_w // 2
         for word, col in words:
             for ch in word:
                 gw = self.title_font.size(ch)[0]
-                k = (cx - W // 2) * 0.012
-                yo = math.sin(t * 0.05 + k) * 3
-                img = self.title_font.render(ch, True, col)
+                yo = math.sin(t * 0.05 + (cx - W // 2) * 0.012) * 3
+                image = self.title_font.render(ch, True, col)
                 glow = self.title_font.render(ch, True, col)
                 glow.set_alpha(58)
                 screen.blit(glow, (cx + 2, 60 + yo + 2))
-                sh = self.title_font.render(ch, True, (0, 0, 0))
-                sh.set_alpha(190)
-                screen.blit(sh, (cx + 3, 60 + yo + 4))
-                screen.blit(img, (cx, 60 + yo))
+                shadow = self.title_font.render(ch, True, (0, 0, 0))
+                shadow.set_alpha(190)
+                screen.blit(shadow, (cx + 3, 60 + yo + 4))
+                screen.blit(image, (cx, 60 + yo))
                 cx += gw
             cx += 30
         pygame.draw.line(screen, (80, 204, 239), (W // 2 - 250, 151),
                          (W // 2 + 250, 151), 2)
-        draw_text(screen, self.small_font, "PICK A MODE. OWN THE MATCH.",
+        draw_text(screen, self.small_font, "EVERYTHING YOU NEED. ONE GAME HUB.",
                   (217, 231, 241), (W // 2, 168), shadow=False)
 
-        # Compact, high-contrast navigation chips along the top corners.
-        nav_items = ((self.customize_rect, "KIT LAB", (255, 202, 91)),
-                     (self.upgrade_rect, f"UPGRADES  {self.profile['coins']} C", (116, 238, 173)),
-                     (self.stadium_select_rect, "STADIUMS", (255, 153, 105)),
-                     (self.settings_rect, "SETTINGS", (92, 215, 255)))
-        for rect, label, accent in nav_items:
-            hover = rect.collidepoint(pygame.mouse.get_pos())
-            pygame.draw.rect(screen, (3, 9, 18), rect.move(0, 4), border_radius=12)
-            pygame.draw.rect(screen, (19, 34, 51) if not hover else (28, 54, 72),
-                             rect, border_radius=12)
-            pygame.draw.rect(screen, accent if hover else (67, 100, 123), rect,
-                             2 if hover else 1, border_radius=12)
-            pygame.draw.rect(screen, accent, (rect.left + 8, rect.top + 9, 4, rect.h - 18),
-                             border_radius=2)
-            draw_text(screen, self.small_font, label, accent if hover else WHITE,
-                      rect.center, shadow=False)
-
-        # Small live status strip above the mode cards.
-        strip = pygame.Rect(W // 2 - 210, 180, 420, 20)
-        pygame.draw.rect(screen, (4, 14, 25), strip, border_radius=8)
-        pygame.draw.circle(screen, (95, 235, 165), (strip.left + 13, strip.centery), 4)
         level = int(self.profile.get("level", 1))
         xp = int(self.profile.get("xp", 0))
+        strip = pygame.Rect(W // 2 - 190, 184, 380, 22)
+        pygame.draw.rect(screen, (4, 14, 25), strip, border_radius=9)
+        pygame.draw.circle(screen, (95, 235, 165), (strip.left + 14, strip.centery), 4)
         draw_text(screen, self.tiny_font,
-                  f"LEVEL {level:02d}  /  {xp % 250:03d} OF 250 XP  /  SEASON 01",
+                  f"LEVEL {level:02d}  ·  {xp % 250:03d} / 250 XP  ·  {self.profile.get('coins', 0)} COINS",
                   (161, 190, 208), (strip.centerx + 8, strip.centery), shadow=False)
 
-        options = [
-            ("1 V 1", "Play against another player on this device"),
-            ("1 V BOT", "Take on the computer and test your skills"),
-            ("ONLINE PARTY", "Create a room or join a friend's party"),
-            ("PENALTY SHOOTOUTS", "Pick your shot. Beat the goalkeeper"),
-            ("2V2 SQUAD", "You and an AI teammate vs a rival AI duo"),
-            ("WORLD CUP", "Win three cup matches and claim the champion title"),
-            ("TRAINING ARENA", "Practice shots, beat the keeper and set your best"),
-        ]
-        for i, (name, description) in enumerate(options):
-            self.draw_button(self.menu_rects[i], self.menu_selection == i, name, description)
+        cards = (
+            ("PLAY NOW", "Local matches, squad and penalties"),
+            ("TOURNAMENTS", "Champions League and World Cup"),
+            ("TRAINING ARENA", "Practice shots and set records"),
+            ("ONLINE PARTY", "Create a room or join a friend"),
+            ("CAREER", "Levels, coins, stats and upgrades"),
+            ("GAME HUB", "Kits, stadiums and settings"),
+        )
+        for i, (name, desc) in enumerate(cards):
+            self._hub_card(self.menu_rects[i], name, desc, i,
+                           selected=(i == self.menu_selection))
 
         music_label = "MUSIC: ON" if self.sound.music_enabled else "MUSIC: OFF"
         effects_label = "SFX: ON" if self.sound.on else "SFX: OFF"
-        footer = f"SELECT A MODE     {music_label}  [B]     {effects_label}  [N]"
-        draw_text(screen, self.tiny_font, footer, (179, 201, 216), (W // 2, H - 19), shadow=False)
+        draw_text(screen, self.tiny_font,
+                  f"{music_label}  [B]     {effects_label}  [N]",
+                  (179, 201, 216), (W // 2, H - 17), shadow=False)
         if WEB_BUILD and self.net_msg:
             draw_text(screen, self.small_font, self.net_msg, GOLD, (W // 2, H - 45))
         self.draw_home_fullscreen_button()
@@ -10514,7 +11079,7 @@ class Game:
         if event.type == pygame.KEYDOWN:
             k = event.key
             if k in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
-                self.state = "menu"
+                self.state = getattr(self, "hub_return_state", "menu")
                 self.sound.play("click")
             elif k in (pygame.K_a, pygame.K_LEFT):
                 self.cycle_kit(0, -1)
@@ -10533,7 +11098,7 @@ class Game:
             elif k == pygame.K_x:
                 self.cycle_shape(1, 1)
             elif k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
-                self.state = "menu"
+                self.state = getattr(self, "hub_return_state", "menu")
                 self.sound.play("click")
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for side, rects in enumerate(self.kit_card_rects()):
@@ -10553,7 +11118,7 @@ class Game:
                         self.sound.play("menuok")
                         return
             if pygame.Rect(W // 2 - 110, 590, 220, 48).collidepoint(event.pos):
-                self.state = "menu"
+                self.state = getattr(self, "hub_return_state", "menu")
                 self.sound.play("click")
 
     def kit_card_rects(self):
@@ -10724,18 +11289,18 @@ class Game:
                     self.stadium_index = i
                     self.field_surface = None
                     self.sound.play("click")
-                    self.state = "menu"
+                    self.state = getattr(self, "hub_return_state", "menu")
                     break
         elif event.type == pygame.KEYDOWN:
             if event.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
-                self.state = "menu"
+                self.state = getattr(self, "hub_return_state", "menu")
             elif event.key in (pygame.K_LEFT, pygame.K_a):
                 self.stadium_index = (self.stadium_index - 1) % 4
             elif event.key in (pygame.K_RIGHT, pygame.K_d):
                 self.stadium_index = (self.stadium_index + 1) % 4
             elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                 self.field_surface = None
-                self.state = "menu"
+                self.state = getattr(self, "hub_return_state", "menu")
 
     def draw_stadiums(self):
         self.draw_menu_bg()
@@ -11517,10 +12082,11 @@ class Game:
             report_subtitle = (f"{self.training_goals} GOALS  ·  PERSONAL BEST "
                                f"{self.profile.get('training_best', 0)}  ·  +{self.training_xp_reward} XP")
         elif self.tournament_active or self.tournament_completed:
-            report_subtitle = (f"WORLD CUP MATCH {min(3, self.tournament_round - 1)} / 3"
-                               f"  ·  WINS {self.tournament_wins}")
-            if self.tournament_completed:
-                report_subtitle = self.tournament_result[:34]
+            tournament_name = "CHAMPIONS LEAGUE" if self.tournament_kind == "champions" else "WORLD CUP"
+            completed_matches = min(4, self.tournament_wins + self.tournament_losses)
+            stage_label = (self.tournament_result[:30] if self.tournament_completed
+                           else self._tournament_round_name())
+            report_subtitle = f"{tournament_name}  ·  {stage_label}  ·  {completed_matches}/4"
         else:
             report_subtitle = "THE SCORE. THE STANDOUTS. THE MOMENTS."
         draw_text(screen, self.tiny_font, report_subtitle,
@@ -11571,25 +12137,6 @@ class Game:
             result, result_col = "IT'S A DRAW", GOLD
         draw_text(screen, self.tiny_font, result.upper(), result_col,
                   (score_panel.centerx, score_panel.bottom - 14), shadow=False)
-
-        if self.tournament_active or self.tournament_completed:
-            completed_matches = 3 if self.tournament_completed else max(0, min(3, self.tournament_round - 1))
-            progress_width, progress_gap = 260, 8
-            px = W // 2 - (progress_width * 3 + progress_gap * 2) // 2
-            py = 222
-            for i in range(3):
-                segment = pygame.Rect(px + i * (progress_width + progress_gap), py,
-                                      progress_width, 5)
-                pygame.draw.rect(screen, (43, 58, 70), segment, border_radius=3)
-                if i < completed_matches:
-                    pygame.draw.rect(screen, GOLD, segment, border_radius=3)
-            draw_text(screen, self.tiny_font,
-                      f"WORLD CUP PROGRESS  ·  {completed_matches}/3 MATCHES  ·  {self.tournament_wins} WINS",
-                      (174, 195, 208), (W // 2, 234), shadow=False)
-        elif self.mode == "training":
-            draw_text(screen, self.tiny_font,
-                      f"TARGETS  ·  HIGH {self.training_targets[0]}  /  CENTRE {self.training_targets[1]}  /  LOW {self.training_targets[2]}",
-                      (174, 195, 208), (W // 2, 234), shadow=False)
 
         # Four award cards, aligned to a single grid with plenty of breathing room.
         draw_text(screen, self.small_font, "SPOTLIGHT AWARDS", WHITE,
@@ -11731,10 +12278,8 @@ class Game:
             rematch_label = "WAIT FOR HOST"
         elif self.mode == "training":
             rematch_label = "PRACTICE AGAIN  [SPACE]"
-        elif self.tournament_completed:
-            rematch_label = "MENU  [SPACE]"
-        elif self.tournament_active:
-            rematch_label = "NEXT MATCH  [SPACE]"
+        elif self.tournament_completed or self.tournament_active:
+            rematch_label = "VIEW BRACKET  [SPACE]"
         else:
             rematch_label = "REMATCH  [SPACE]"
         button_data = (
@@ -12107,6 +12652,48 @@ class Game:
             self.draw_fade()
             pygame.display.flip()
             return
+        if self.state == "play_menu":
+            self.draw_play_menu()
+            self.draw_back_button()
+            self.draw_fade()
+            pygame.display.flip()
+            return
+        if self.state == "tournaments":
+            self.draw_tournaments()
+            self.draw_back_button()
+            self.draw_fade()
+            pygame.display.flip()
+            return
+        if self.state == "tournament_setup":
+            self.draw_tournament_setup()
+            self.draw_back_button()
+            self.draw_fade()
+            pygame.display.flip()
+            return
+        if self.state == "tournament_bracket":
+            self.draw_tournament_bracket()
+            self.draw_back_button()
+            self.draw_fade()
+            pygame.display.flip()
+            return
+        if self.state == "training_menu":
+            self.draw_training_menu()
+            self.draw_back_button()
+            self.draw_fade()
+            pygame.display.flip()
+            return
+        if self.state == "manage_menu":
+            self.draw_manage_menu()
+            self.draw_back_button()
+            self.draw_fade()
+            pygame.display.flip()
+            return
+        if self.state == "career":
+            self.draw_career()
+            self.draw_back_button()
+            self.draw_fade()
+            pygame.display.flip()
+            return
         if self.state == "online_menu":
             self.draw_online_menu()
             self.draw_back_button()
@@ -12385,3 +12972,6 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+
+#cd /workspaces/hyper-soccer && python3 -m py_compile main.py && pygbag --build . && git add -A && git commit -m "Fix syntax errors and settings cooldown" && git push
