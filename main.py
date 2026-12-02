@@ -1,5 +1,3 @@
-"""Hyper Soccer — browser-first Pygame game, packaged with Pygbag for Codespaces."""
-
 import asyncio
 import pygame
 import sys
@@ -15,13 +13,24 @@ from array import array
 WEB_BUILD = sys.platform == "emscripten"
 RELAY_URL = "wss://hyper-soccer-relay-1.onrender.com"
 
-# Pygbag exposes browser APIs through its Emscripten `platform` module.
-# Desktop-only networking imports are kept out of the WebAssembly build.
+if WEB_BUILD:import asyncio
+import pygame
+import sys
+import math
+import random
+import json
+import os
+import time
+from array import array
+
+WEB_BUILD = sys.platform == "emscripten"
+RELAY_URL = "wss://hyper-soccer-relay-1.onrender.com"
+
 if WEB_BUILD:
-    import platform
+  import platform
 else:
-    import socket
-    import threading
+  import socket
+  import threading
 
 
 if int(pygame.version.ver.split(".")[0]) < 2:
@@ -117,7 +126,7 @@ else:
       except Exception:
         screen = pygame.display.set_mode((W, H))
 
-pygame.display.set_caption("Hyper Soccer")
+pygame.display.set_caption("Hyper Soccer 1v1")
 clock = pygame.time.Clock()
 
 
@@ -166,7 +175,6 @@ def setup_web_fullscreen_ui():
         [root, body].forEach(function(el) {
           el.style.width = '100%';
           el.style.height = '100%';
-          el.style.minHeight = '100vh';
           el.style.minHeight = '100dvh';
           el.style.margin = '0';
           el.style.padding = '0';
@@ -187,7 +195,6 @@ def setup_web_fullscreen_ui():
           canvas.style.right = '0';
           canvas.style.bottom = '0';
           canvas.style.width = '100vw';
-          canvas.style.height = '100vh';
           canvas.style.height = '100dvh';
           canvas.style.maxWidth = 'none';
           canvas.style.maxHeight = 'none';
@@ -208,20 +215,19 @@ def setup_web_fullscreen_ui():
           button.type = 'button';
           button.textContent = '⛶';
           button.setAttribute('aria-label', 'Enter fullscreen');
-          button.setAttribute('aria-keyshortcuts', 'F11');
           button.title = 'Enter fullscreen';
           button.style.cssText = [
             'position:fixed',
-            'top:max(10px, env(safe-area-inset-top))',
-            'right:max(10px, env(safe-area-inset-right))',
+            'bottom:max(18px, env(safe-area-inset-bottom))',
+            'right:max(18px, env(safe-area-inset-right))',
             'z-index:2147483647',
-            'width:44px',
-            'height:44px',
+            'width:54px',
+            'height:54px',
             'padding:0',
             'display:none',
             'place-items:center',
             'border:1px solid rgba(130,225,255,.9)',
-            'border-radius:14px',
+            'border-radius:18px',
             'background:linear-gradient(145deg, rgba(18,55,78,.96), rgba(5,16,31,.96))',
             'color:#e8fbff',
             'font:800 22px/1 system-ui,sans-serif',
@@ -302,26 +308,28 @@ def setup_web_fullscreen_ui():
           return !!(document.fullscreenElement || document.webkitFullscreenElement);
         }
 
-        var hideTimer = null;
+        function isFullscreen() {
+          return !!(document.fullscreenElement || document.webkitFullscreenElement);
+        }
+
+        var homeUiActive = false;
         function hideFullscreenButton() {
           if (!button) return;
           button.style.opacity = '0';
-          button.style.transform = 'translateY(-8px) scale(.94)';
+          button.style.transform = 'translateY(8px) scale(.94)';
           button.style.pointerEvents = 'none';
           window.setTimeout(function() {
             if (button && button.style.opacity === '0') button.style.display = 'none';
           }, 180);
         }
-        function revealFullscreenButton(keepOpen) {
-          if (!button || !window._hs_match_ui_active) return;
-          if (hideTimer) window.clearTimeout(hideTimer);
+        function showFullscreenButton() {
+          if (!button || !homeUiActive) return;
           button.style.display = 'grid';
           button.style.pointerEvents = 'auto';
           window.requestAnimationFrame(function() {
             button.style.opacity = '1';
             button.style.transform = 'translateY(0) scale(1)';
           });
-          if (!keepOpen) hideTimer = window.setTimeout(hideFullscreenButton, 2600);
         }
 
         async function enterOrExitFullscreen() {
@@ -339,20 +347,18 @@ def setup_web_fullscreen_ui():
               }
             }
           } catch (err) {
-            /* A browser may restrict fullscreen; the game remains playable. */
+            /* Some browsers restrict fullscreen; the game remains playable. */
           }
           updateButton();
-          revealFullscreenButton(false);
         }
 
         window._hs_toggle_fullscreen = enterOrExitFullscreen;
-        window._hs_match_ui_active = false;
-        window._hs_set_match_ui_active = function(active) {
-          window._hs_match_ui_active = !!active;
-          if (!window._hs_match_ui_active) {
-            if (hideTimer) window.clearTimeout(hideTimer);
-            hideFullscreenButton();
-          }
+        window._hs_home_ui_active = false;
+        window._hs_set_home_ui_active = function(active) {
+          homeUiActive = !!active;
+          window._hs_home_ui_active = homeUiActive;
+          if (homeUiActive) showFullscreenButton();
+          else hideFullscreenButton();
         };
         if (button) {
           button.addEventListener('click', function(evt) {
@@ -362,30 +368,8 @@ def setup_web_fullscreen_ui():
           });
         }
 
-        /* Desktop: move the pointer to the top edge. Touch: swipe down from
-           the top edge or tap near it. The button itself stays top-right. */
-        var touchStartY = null;
-        window.addEventListener('pointermove', function(evt) {
-          if (!evt.pointerType || evt.pointerType === 'mouse') {
-            if (evt.clientY <= 64) revealFullscreenButton(false);
-          }
-        }, {passive:true});
-        window.addEventListener('pointerdown', function(evt) {
-          if (window._hs_match_ui_active && evt.clientY <= 52) {
-            revealFullscreenButton(false);
-          }
-        }, {passive:true});
-        window.addEventListener('touchstart', function(evt) {
-          if (!evt.touches || !evt.touches.length) return;
-          touchStartY = evt.touches[0].clientY;
-          if (window._hs_match_ui_active && touchStartY <= 42) revealFullscreenButton(true);
-        }, {passive:true});
-        window.addEventListener('touchmove', function(evt) {
-          if (!window._hs_match_ui_active || touchStartY === null || !evt.touches || !evt.touches.length) return;
-          var nowY = evt.touches[0].clientY;
-          if (touchStartY <= 48 && nowY - touchStartY >= 16) revealFullscreenButton(false);
-        }, {passive:true});
-        window.addEventListener('touchend', function() { touchStartY = null; }, {passive:true});
+        /* Fullscreen is intentionally available from the home screen only.
+           It no longer appears when players are in a match or report. */
 
         if (rotateOverlay) {
           var rotateButton = rotateOverlay.querySelector('button');
@@ -396,7 +380,8 @@ def setup_web_fullscreen_ui():
           sizeCanvas();
           var portrait = window.innerHeight > window.innerWidth;
           if (rotateOverlay) rotateOverlay.style.display = portrait ? 'flex' : 'none';
-          if (!window._hs_match_ui_active) hideFullscreenButton();
+          if (homeUiActive) showFullscreenButton();
+          else hideFullscreenButton();
         }
 
         function updateButton() {
@@ -6845,9 +6830,9 @@ class Game:
         self.game_settings_open = False
         self.name_editing = False
         self.name_edit_value = ""
-        # Settings sits just left of the tucked-away top-right fullscreen control.
+        # Match settings stay in-game; fullscreen lives on the home screen only.
         self.game_settings_button = pygame.Rect(W - 150, 14, 46, 46)
-        self.game_fullscreen_button = pygame.Rect(W - 64, 14, 46, 46)
+        self.home_fullscreen_button = pygame.Rect(W - 78, H - 78, 54, 54)
         self.game_settings_panel = pygame.Rect(W // 2 - 230, H // 2 - 150, 460, 300)
         self.game_settings_right_rect = pygame.Rect(W // 2 - 180, H // 2 - 62, 360, 58)
         self.game_settings_name_rect = pygame.Rect(W // 2 - 180, H // 2 + 12, 360, 58)
@@ -7066,7 +7051,7 @@ class Game:
         player.shape = self.shape_options[index % len(self.shape_options)]
 
     def load_profile(self):
-        """Load career data; use browser localStorage in Codespaces/Pygbag builds."""
+        """Load a tiny local career save; defaults give a new player 60 coins."""
         profile = {
             "coins": 60,
             "upgrades": {"shooting": 0, "pace": 0, "defending": 0},
@@ -7078,15 +7063,8 @@ class Game:
         self.profile_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                          "hyper_soccer_profile.json")
         try:
-            if WEB_BUILD:
-                # Browser storage persists across reloads; a WASM filesystem may not.
-                raw = platform.window.eval(
-                    "window.localStorage.getItem('hyper_soccer_profile_v1') || ''"
-                )
-                stored = json.loads(str(raw)) if raw else {}
-            else:
-                with open(self.profile_path, "r", encoding="utf-8") as save:
-                    stored = json.load(save)
+            with open(self.profile_path, "r", encoding="utf-8") as save:
+                stored = json.load(save)
             if not isinstance(stored, dict):
                 raise ValueError("Invalid career save format")
             profile["coins"] = max(0, int(stored.get("coins", profile["coins"])))
@@ -7108,19 +7086,11 @@ class Game:
 
     def save_profile(self):
         try:
-            if WEB_BUILD:
-                # JSON-encode the payload twice: once for JSON, once as a safe JS string.
-                payload = json.dumps(self.profile, separators=(",", ":"))
-                platform.window.eval(
-                    "window.localStorage.setItem('hyper_soccer_profile_v1', "
-                    + json.dumps(payload) + ");"
-                )
-            else:
-                with open(self.profile_path, "w", encoding="utf-8") as save:
-                    json.dump(self.profile, save, indent=2)
-        except Exception:
-            # The game remains playable if browser storage or the folder is unavailable.
-            self.shop_message = "Career save could not be stored on this device."
+            with open(self.profile_path, "w", encoding="utf-8") as save:
+                json.dump(self.profile, save, indent=2)
+        except OSError:
+            # The game can still be played if the folder is read-only.
+            self.shop_message = "Could not save career data in this folder."
             self.shop_message_timer = 120.0
 
     def apply_profile_to_player(self, player):
@@ -7632,11 +7602,6 @@ class Game:
 
     def lookup_public(self):
         if self.public_state == "loading":
-            return
-        if WEB_BUILD:
-            # Browser players connect through the WebSocket relay; they do not need
-            # a public IPv4 address or a background thread.
-            self.public_state = "error"
             return
         self.public_state = "loading"
 
@@ -8373,20 +8338,21 @@ class Game:
             p2 = (int(r.centerx + math.cos(a) * 15), int(r.centery + math.sin(a) * 15))
             pygame.draw.line(screen, GOLD, p1, p2, 3)
 
-    def draw_game_fullscreen_button(self):
-        """Reveal the desktop fullscreen control only when the pointer reaches the top edge."""
-        if WEB_BUILD or self.state not in ("countdown", "play", "goal", "paused"):
+    def draw_home_fullscreen_button(self):
+        """Bottom-right fullscreen control shown on the home screen only."""
+        if WEB_BUILD or self.state != "menu":
             return
-        r = self.game_fullscreen_button
+        r = self.home_fullscreen_button
         mx, my = pygame.mouse.get_pos()
         hover = r.collidepoint((mx, my))
-        if my > 66 and not hover:
-            return
-        edge = GOLD if hover else (145, 225, 246)
-        pygame.draw.circle(screen, (5, 16, 27), r.center, 24)
-        pygame.draw.circle(screen, (75, 145, 174), r.center, 22, 2)
-        pygame.draw.circle(screen, (18, 43, 60) if not hover else (31, 67, 87),
-                           r.center, 18)
+        pulse = int(8 + 5 * (0.5 + 0.5 * math.sin(self.menu_t * 0.08)))
+        pygame.draw.circle(screen, (20, 145, 190), r.center, 30 + pulse, 2)
+        pygame.draw.circle(screen, (4, 14, 27), r.center, 27)
+        pygame.draw.circle(screen, (75, 165, 195) if not hover else (255, 205, 95),
+                           r.center, 24, 2)
+        pygame.draw.circle(screen, (17, 43, 61) if not hover else (31, 67, 87),
+                           r.center, 20)
+        edge = GOLD if hover else (155, 230, 248)
         cx, cy = r.center
         reach, inner = 10, 3
         for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
@@ -8484,6 +8450,10 @@ class Game:
                 if r.collidepoint(event.pos):
                     self.menu_selection = i
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.home_fullscreen_button.collidepoint(event.pos):
+                if not WEB_BUILD:
+                    set_desktop_fullscreen(not DISPLAY_FULLSCREEN)
+                return
             for i, r in enumerate(self.menu_rects):
                 if r.collidepoint(event.pos):
                     self.menu_choose(i)
@@ -8777,20 +8747,6 @@ class Game:
 
 
     def events_game(self, event):
-
-        # The top-right fullscreen button is independent of gameplay controls.
-        if self.state in ("countdown", "play", "goal", "paused"):
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if self.game_fullscreen_button.collidepoint(event.pos):
-                    if not WEB_BUILD:
-                        set_desktop_fullscreen(not DISPLAY_FULLSCREEN)
-                    # In web builds, the canvas pointerdown listener above invokes
-                    # requestFullscreen directly inside the browser gesture.
-                    return
-            elif event.type == pygame.FINGERDOWN:
-                fs_pos = (int(event.x * W), int(event.y * H))
-                if self.game_fullscreen_button.collidepoint(fs_pos):
-                    return
 
         # Live match settings stay in the match; they never reset or disconnect it.
         if self.game_settings_open:
@@ -10457,10 +10413,11 @@ class Game:
 
         music_label = "MUSIC: ON" if self.sound.music_enabled else "MUSIC: OFF"
         effects_label = "SFX: ON" if self.sound.on else "SFX: OFF"
-        footer = f"TAP A MODE TO PLAY     {music_label}  [B]     {effects_label}  [N]     F11 FULLSCREEN"
+        footer = f"TAP A MODE TO PLAY     {music_label}  [B]     {effects_label}  [N]"
         draw_text(screen, self.tiny_font, footer, (179, 201, 216), (W // 2, H - 19), shadow=False)
         if WEB_BUILD and self.net_msg:
             draw_text(screen, self.small_font, self.net_msg, GOLD, (W // 2, H - 45))
+        self.draw_home_fullscreen_button()
 
     def events_customize(self, event):
         if event.type == pygame.KEYDOWN:
@@ -12169,7 +12126,6 @@ class Game:
         self.draw_game_back_button()
         self.draw_game_settings_button()
         self.draw_game_settings_overlay()
-        self.draw_game_fullscreen_button()
         if self.coin_timer > 0 and self.coin_message and self.state not in ("finished", "replay"):
             toast = pygame.Rect(W // 2 - 200, 112, 400, 42)
             pygame.draw.rect(screen, (18, 28, 35), toast, border_radius=12)
@@ -12208,7 +12164,7 @@ class Game:
             screen.blit(f, (0, 0))
 
     async def run(self):
-        web_fullscreen_ui_active = None
+        web_home_ui_active = None
         while self.running:
             ms = clock.tick(FPS)
             dt = min(ms / (1000.0 / 60.0), 2.5)
@@ -12217,13 +12173,13 @@ class Game:
                 break
             self.update(dt)
             if WEB_BUILD:
-                active = self.state in ("countdown", "play", "goal", "paused")
-                if active != web_fullscreen_ui_active:
+                home_active = self.state == "menu"
+                if home_active != web_home_ui_active:
                     try:
-                        platform.window.eval("window._hs_set_match_ui_active && window._hs_set_match_ui_active(" + ("true" if active else "false") + ");")
+                        platform.window.eval("window._hs_set_home_ui_active && window._hs_set_home_ui_active(" + ("true" if home_active else "false") + ");")
                     except Exception:
                         pass
-                    web_fullscreen_ui_active = active
+                    web_home_ui_active = home_active
             self.draw()
             # Yield to the browser so it can render, process touch input and update the page.
             await asyncio.sleep(0)
@@ -12250,3 +12206,5 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+ 
